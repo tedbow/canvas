@@ -282,8 +282,6 @@ class WorkspaceReviewHttpApiTest extends HttpApiTestBase {
     // The publish form: blocked until approved, and it can approve.
     $publisher = $this->createUser([
       'administer workspaces',
-      // Canvas validates the staged items as the publisher.
-      'bypass node access',
       self::transitionPermission('approve'),
       self::transitionPermission('send_back'),
     ]);

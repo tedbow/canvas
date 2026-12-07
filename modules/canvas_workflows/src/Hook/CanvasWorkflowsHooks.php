@@ -199,11 +199,10 @@ final class CanvasWorkflowsHooks {
   /**
    * Implements hook_entity_field_access().
    *
-   * Core grants workspace `update` and `publish` access through the same
-   * permissions, so every user who may publish a workspace may also edit it.
-   * Editing `canvas_review_workflow` therefore needs its own permission;
-   * without it the field keeps its default. It is never editable on a
-   * workspace outside the review process.
+   * Every user who may edit a named workspace, or publish it, has workspace
+   * `update` access. Editing `canvas_review_workflow` therefore needs its own
+   * permission; without it the field keeps its default. It is never editable
+   * on a workspace outside the review process, such as Main.
    *
    * The other fields this module adds are never editable: only this module
    * writes them, after its own access checks. Otherwise a write-enabled entity

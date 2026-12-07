@@ -72,11 +72,12 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
      core workspace permission and no new Canvas permission is needed to use
      it. Every user who may use the Canvas UI may `view` Main in an editor
      request. Anyone else gets no active workspace there; staging still
-     falls back to Main. The "publish auto-saves" permission publishes Main;
+     falls back to Main. The "publish auto-saves" permission publishes Main,
+     as does "administer workspaces", which core's publish form requires;
      publishing switches into Main unchecked, so the publisher need not be
      in Main. Nobody may delete Main. Named workspaces need core's workspace
-     permissions: to view, to write into (`update`), to publish, to create
-     and to delete one.
+     permissions: to view, to write into (`update`), to create and to delete
+     one. Publishing one requires "administer workspaces" (consequence 6).
    - A request names its workspace in the `X-Canvas-Workspace` header: a
      workspace ID, or `live` for the published site, which is no workspace.
      The routes that load or save content entities require the header (the
@@ -142,7 +143,9 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
    in one database transaction around the whole publish. Core runs the same
    sequence for every publish (API, Workspaces UI, cron):
    - A Canvas pre-publish subscriber validates each pending change: entity
-     validation, recorded form violations, update access.
+     validation, recorded form violations. It checks no access: publish
+     access to the workspace decides who publishes, and every Canvas route
+     that stages a draft requires update or create access to its entity.
    - The same subscriber then saves the config fallback drafts to Live. Core
      dispatches this event before it opens its own transaction, so the
      subscriber saves them only while the publish runs in
@@ -274,10 +277,19 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
    a shared config entity, such as the global asset library, blocks every
    other workspace from drafting it. The 1.x hash-based conflict detection stays for
    the Live saves that lock does not cover (decision 5).
-6. Publish access to Main is the 1.x publish permission. Publish access to a
-   named workspace is core's, where publish maps to the `edit` permissions.
-   A site that already uses Workspaces keeps its grants: they decide who
-   uses named workspaces, in Canvas and elsewhere.
+6. Publish access to Main is the 1.x publish permission, or "administer
+   workspaces". Publishing a named workspace requires "administer
+   workspaces", as core's publish form does, so Canvas, core's form and a
+   scheduled publish apply one rule. "Named" is every workspace of core's
+   default provider. A workspace a module creates with its own provider is
+   not managed by Canvas, and that provider decides who publishes it. Canvas
+   narrows core's entity access for named workspaces: core's default provider
+   also lets "edit own workspace" and "edit any workspace" publish. A site
+   that already uses Workspaces keeps its other grants: they decide who uses
+   named workspaces, in Canvas and elsewhere. "administer workspaces" also
+   grants view, update and delete access to every workspace, so a user who
+   publishes a named workspace administers all of them. Core has no separate
+   publish permission (https://www.drupal.org/project/drupal/issues/3084260).
 7. A pattern, folder or component created through the Canvas config API
    still goes Live on creation; only Canvas editor drafts stage.
 8. One transaction wraps the whole publish on the Canvas path, so any
@@ -294,8 +306,13 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
    tracked by the workspace (`WorkspaceProviderBase::entityPresave()` and
    `entityInsert()`), so one workspace publish makes the page live. A page
    created outside a workspace stays unpublished, as on 1.x. The editor
-   stages later status changes. Update-access failures are 422 violations,
-   not 403.
+   stages later status changes. Publish checks no per-item update access:
+   installing Canvas does not make publishing a workspace of non-Canvas
+   changes stricter. This differs from 1.x, where a user with "publish
+   auto-saves" needed update access to each item they selected. Here that
+   permission alone publishes every pending change in Main, including code
+   component, asset library and staged config update drafts the user may
+   not update, and the user cannot leave one out (consequence 1).
 10. Staged state lives in several stores (pending revisions, fallback and
     metadata collections, form violation stores), kept consistent by the
     one-store-per-target invariant. No draft history; retention is

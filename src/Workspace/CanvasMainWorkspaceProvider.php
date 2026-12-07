@@ -32,15 +32,18 @@ use Symfony\Component\HttpFoundation\RequestStack;
  * core workspace permission is needed to use it:
  * - `view`: every user who may use the Canvas UI, in a Canvas editor request.
  *   Anyone else is in Live there, as outside the editor.
- * - `publish`: the "publish auto-saves" permission.
+ * - `publish`: the "publish auto-saves" or "administer workspaces"
+ *   permission. "edit any workspace" does not grant it.
  * - `delete`: nobody.
  * - Every other operation, such as `update` for core's workspace edit form,
  *   is core's.
- * Core's workspace permissions grant `view`, `update` and `publish` on Main
- * as on any workspace. Named workspaces use core's default provider, so they
- * need them.
+ * Core's workspace permissions grant `view` and `update` on Main as on any
+ * workspace. Named workspaces use core's default provider, so they need
+ * them; publishing one requires "administer workspaces".
  *
  * Registered only when the Workspaces module is installed.
+ *
+ * @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
  *
  * @see \Drupal\canvas\CanvasServiceProvider::register()
  * @see \Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace
@@ -119,9 +122,12 @@ final class CanvasMainWorkspaceProvider extends WorkspaceProviderBase {
         ->orIf(parent::checkAccess($workspace, $operation, $account));
     }
     if ($operation === 'publish') {
+      // "administer workspaces" is what core's publish form requires.
       // @see \Drupal\canvas\Controller\ApiAutoSaveController::post()
-      return AccessResult::allowedIfHasPermission($account, AutoSaveManager::PUBLISH_PERMISSION)
-        ->orIf(parent::checkAccess($workspace, $operation, $account));
+      return AccessResult::allowedIfHasPermissions($account, [
+        AutoSaveManager::PUBLISH_PERMISSION,
+        'administer workspaces',
+      ], 'OR');
     }
     return parent::checkAccess($workspace, $operation, $account);
   }

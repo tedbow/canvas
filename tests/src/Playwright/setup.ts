@@ -78,9 +78,11 @@ export async function setupSite({
         'edit canvas_page',
         'publish auto-saves',
         // Named workspaces need core's workspace permissions; Main does not.
+        // Publishing one needs 'administer workspaces', as core's form does.
         'view any workspace',
         'edit any workspace',
         'create workspace',
+        'administer workspaces',
         'administer content templates',
         'create url aliases',
       ],

@@ -17,8 +17,8 @@ workspaces. Without this module, a workspace publishes as soon as someone with p
   the shipped workflow by default, including those that exist when the module is installed. Only workspaces
   of core's `default` provider take part in review: the Main workspace, and workspaces a module creates with
   its own provider (for example for an automated sync), never have a review workflow. Changing the field
-  needs the *Administer workspace review workflows* permission, because core lets everyone who may publish a
-  workspace also edit it. Changing the workflow resets the review state and cancels the schedule: an approval
+  needs the *Administer workspace review workflows* permission, because every user who may publish a
+  workspace may also edit it. Changing the workflow resets the review state and cancels the schedule: an approval
   belongs to the workflow it was given in.
 - **Per-transition permissions.** Every transition of every review workflow gets a
   `use {workflow} transition {transition}` permission, as in Content Moderation.
@@ -28,9 +28,11 @@ workspaces. Without this module, a workspace publishes as soon as someone with p
   is unaffected: they work in Main, which never gates publishing. Any staged write into a workspace beyond
   the initial state, or the discard of one of its drafts, demotes it. Any staged write or discard cancels the
   workspace's schedule, whether or not it requires review.
-- **Scheduled publishing.** A publisher can schedule an approved workspace; cron publishes it through the
-  same validated pipeline as the publish button, on the scheduler's behalf. A schedule whose user is missing or blocked, or a failure,
-  cancels the schedule and records the error on the workspace.
+- **Scheduled publishing.** A user who may publish a workspace can schedule it once it is approved, and
+  cancel its schedule. For a named workspace that is the *Administer workspaces* permission, as for
+  publishing it now. Cron publishes the workspace through the same validated pipeline as the publish button,
+  on the scheduler's behalf, and checks the scheduler's publish access again. A schedule whose user is
+  missing or blocked, or a failure, cancels the schedule and records the error on the workspace.
 - **Workspaces UI.** Reviewers do not need to open Canvas or have permission to publish: anyone with access to
   view a workspace can check its review state and use their permitted transitions on the workspace page
   (`/admin/config/workflow/workspaces/manage/{workspace}`). Publishers have the same review controls on core's

@@ -328,8 +328,13 @@ final class CanvasMainWorkspaceTest extends CanvasKernelTestBase {
     self::assertSame([], $access('campaign'));
 
     // Core's workspace permissions grant on Main what they grant on any
-    // workspace, except deleting it.
+    // workspace, except deleting it. Publishing needs 'administer workspaces'.
     $this->logIn(['view any workspace', 'edit any workspace', 'delete any workspace']);
+    $this->visit('/canvas');
+    self::assertSame(['view', 'update'], $access(AutoSaveWorkspace::ID));
+    self::assertSame(['view', 'update', 'delete'], $access('campaign'));
+
+    $this->logIn(['administer workspaces']);
     $this->visit('/canvas');
     self::assertSame(['view', 'update', 'publish'], $access(AutoSaveWorkspace::ID));
     self::assertSame($operations, $access('campaign'));

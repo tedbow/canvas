@@ -174,7 +174,7 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
   /**
  * Tests post.
  */
-  #[TestWith([FALSE, "The 'publish auto-saves' permission is required."])]
+  #[TestWith([FALSE, "The following permissions are required: 'publish auto-saves' OR 'administer workspaces'."])]
   #[TestWith([TRUE, NULL])]
   public function testPost(bool $authorized, ?string $expected_403_message): void {
     $this->setUpImages();

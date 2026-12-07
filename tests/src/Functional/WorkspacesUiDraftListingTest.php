@@ -77,8 +77,6 @@ final class WorkspacesUiDraftListingTest extends FunctionalTestBase {
       'view any workspace',
       'edit any workspace',
       'delete any workspace',
-      // The publish checks update access on every draft as the current user.
-      JavaScriptComponent::ADMIN_PERMISSION,
     ]);
     self::assertInstanceOf(User::class, $admin);
     $this->drupalLogin($admin);

@@ -354,6 +354,23 @@ final class CanvasControllerTest extends CanvasKernelTestBase {
       [
         [
           ...$page_permissions,
+          'administer workspaces',
+        ],
+        [
+          'pageVariants' => FALSE,
+          'patterns' => FALSE,
+          'brandKit' => FALSE,
+          'codeComponents' => FALSE,
+          'contentTemplates' => FALSE,
+          // Core's publish form permission publishes Main too.
+          'publishChanges' => TRUE,
+          'folders' => FALSE,
+          'configureLanguages' => FALSE,
+        ],
+      ],
+      [
+        [
+          ...$page_permissions,
           Pattern::ADMIN_PERMISSION,
           PageVariant::ADMIN_PERMISSION,
         ],

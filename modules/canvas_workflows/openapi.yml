@@ -98,6 +98,7 @@ paths:
       - $ref: '../../openapi.yml#/components/parameters/workspace'
     delete:
       summary: Cancel the workspace's scheduled publish and clear the error of the last failed one
+      description: The user needs publish access to the workspace, as for scheduling it.
       responses:
         '200':
           description: The workspace, no longer scheduled.
@@ -111,7 +112,7 @@ paths:
           $ref: '../../openapi.yml#/components/responses/AuthenticationErrorResponse'
     post:
       summary: Schedule the workspace to publish at a given time
-      description: A review-required workspace must already be approved, exactly as if it were being published now.
+      description: The user needs the publish access that publishing the workspace now needs; for a named workspace that is the "administer workspaces" permission. A review-required workspace must already be approved, exactly as if it were being published now.
       requestBody:
         required: true
         content:

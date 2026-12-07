@@ -51,9 +51,10 @@ final class CanvasWorkspacePublisher {
   /**
    * Publishes a workspace.
    *
-   * Only checks the current user's `publish` access to the workspace. Its
-   * contents are checked by the pre-publish subscriber. To publish as another
-   * account, such as from Drush, switch to it first with
+   * Checks the current user's `publish` access to the workspace, the one
+   * access rule for every publish surface. Its contents are validated by the
+   * pre-publish subscriber. To publish as another account, such as from
+   * Drush, switch to it first with
    * \Drupal\Core\Session\AccountSwitcherInterface.
    *
    * @param string $workspace_id
@@ -65,7 +66,7 @@ final class CanvasWorkspacePublisher {
    * @throws \Drupal\workspaces\WorkspaceAccessException
    *   When the current user may not publish the workspace.
    * @throws \Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException
-   *   When a tracked item fails validation or update access.
+   *   When a tracked item fails validation.
    * @throws \Drupal\workspaces\WorkspacePublishException
    *   When core or a pre-publish subscriber refuses the publish.
    * @throws \Exception

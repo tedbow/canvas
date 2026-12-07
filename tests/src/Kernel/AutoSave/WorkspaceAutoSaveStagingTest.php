@@ -52,7 +52,6 @@ use Drupal\Core\Language\LanguageInterface;
 use Drupal\Core\Language\LanguageManagerInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Logger\RfcLogLevel;
-use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\entity_test\Entity\EntityTest;
 use Drupal\entity_test\Entity\EntityTestMulRevPub;
 use Drupal\language\ConfigurableLanguageManagerInterface;
@@ -543,7 +542,11 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
   /**
    * In the editor, Canvas access and core's workspace permissions govern Main.
    *
+   * Publishing Main needs "publish auto-saves" or "administer workspaces";
+   * publishing a named workspace needs "administer workspaces".
+   *
    * @see \Drupal\Tests\canvas\Kernel\CanvasMainWorkspaceTest::testViewAccess()
+   * @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
    */
   public function testMainWorkspaceAccess(): void {
     $workspace = Workspace::load(AutoSaveWorkspace::ID);
@@ -566,7 +569,7 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     $plain = $this->createUser(['view any workspace', 'edit any workspace']);
     self::assertInstanceOf(User::class, $plain);
     self::assertTrue($workspace->access('view', $plain));
-    self::assertTrue($workspace->access('publish', $plain), 'Core workspace permissions publish Main too.');
+    self::assertFalse($workspace->access('publish', $plain), 'Core\'s edit permissions do not publish Main.');
     self::assertFalse($workspace->access('delete', $plain), 'The Main workspace cannot be deleted.');
 
     $admin = $this->createUser(['administer workspaces']);
@@ -574,6 +577,27 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertTrue($workspace->access('view', $admin));
     self::assertTrue($workspace->access('publish', $admin));
     self::assertFalse($workspace->access('delete', $admin), 'The Main workspace cannot be deleted, even by administrators.');
+
+    // A named workspace: core's edit permissions do not publish it, whoever
+    // owns it, and the Canvas publish permission does not either.
+    $owner = $this->createUser(['view own workspace', 'edit own workspace', AutoSaveManager::PUBLISH_PERMISSION]);
+    self::assertInstanceOf(User::class, $owner);
+    $campaign = Workspace::create(['id' => 'campaign', 'label' => 'Campaign', 'uid' => $owner->id()]);
+    $campaign->save();
+    self::assertTrue($campaign->access('update', $owner));
+    self::assertFalse($campaign->access('publish', $owner));
+    self::assertTrue($campaign->access('update', $plain));
+    self::assertFalse($campaign->access('publish', $plain));
+    self::assertTrue($campaign->access('publish', $admin));
+
+    // A workspace of another module's provider is not a named workspace: its
+    // provider decides who publishes it. This one keeps core's rule.
+    // @see \Drupal\canvas\Controller\ApiWorkspaceController::isCanvasManaged()
+    $this->enableModules(['canvas_test_workspace_provider']);
+    $foreign = Workspace::create(['id' => 'foreign', 'label' => 'Foreign', 'provider' => 'canvas_test_foreign']);
+    $foreign->save();
+    self::assertTrue($foreign->access('publish', $plain));
+    self::assertFalse($foreign->access('publish', $editor));
   }
 
   /**
@@ -1593,154 +1617,7 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
   }
 
   /**
-   * A pending change the publishing user may not update blocks the publish.
-   */
-  public function testPublishIsBlockedByUpdateAccessViolation(): void {
-    $entity = EntityTestMulRevPub::create(['name' => 'live', 'status' => TRUE]);
-    $entity->save();
-    $id = (string) $entity->id();
-    $draft = clone $entity;
-    $draft->set('name', 'staged draft');
-    $this->autoSaveManager()->saveEntity($draft);
-    $component_key = $this->stageValidConfigDraft();
-    $storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub');
-    $workspace = Workspace::load(AutoSaveWorkspace::ID);
-    self::assertNotNull($workspace);
-
-    // The setUp user is uid 1, which bypasses access checks. This user may
-    // work in the workspace and update the code component, but lacks
-    // 'administer entity_test content'.
-    $admin = $this->container->get(AccountProxyInterface::class)->getAccount();
-    $editor = $this->createUser(['view any workspace', 'edit any workspace', JavaScriptComponent::ADMIN_PERMISSION]);
-    self::assertInstanceOf(User::class, $editor);
-    $this->setCurrentUser($editor);
-    try {
-      $workspace->publish();
-      self::fail('Publishing a draft the current user may not update must throw.');
-    }
-    catch (WorkspacePublishValidationException $e) {
-      $violation_sets = $e->getViolationSets();
-      self::assertCount(1, $violation_sets);
-      $violation = $violation_sets[0]->get(0);
-      self::assertSame('You do not have permission to update staged draft.', (string) $violation->getMessage());
-      self::assertSame(AutoSaveManager::getAutoSaveKey($entity), $violation->getPropertyPath());
-    }
-    $live = $storage->loadUnchanged($id);
-    self::assertInstanceOf(EntityTestMulRevPub::class, $live);
-    self::assertSame('live', $live->get('name')->value, 'Live is untouched.');
-    self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', $id), 'The draft is still staged.');
-    $this->assertConfigDraftNotPublished($component_key);
-
-    // A user with update access publishes the same draft.
-    $this->setCurrentUser($admin);
-    $this->publishInTransaction($workspace);
-    $live = $storage->loadUnchanged($id);
-    self::assertInstanceOf(EntityTestMulRevPub::class, $live);
-    self::assertSame('staged draft', $live->get('name')->value);
-    self::assertSame(0, $this->trackedRevisionCount('entity_test_mulrevpub', $id));
-  }
-
-  /**
-   * A generated Component's draft is gated by its code component's access.
-   *
-   * The draft is staged without a draft of the code component, so the check
-   * runs against the Live code component.
-   */
-  public function testGeneratedComponentPublishIsGatedByCodeComponentAccess(): void {
-    $code_component = self::createLiveCodeComponent();
-    $component = Component::load('js.' . $code_component->id());
-    self::assertInstanceOf(Component::class, $component);
-    self::assertSame('js.hero', $component->id());
-    $draft = clone $component;
-    $draft->set('label', 'Hero draft');
-    $this->autoSaveManager()->saveEntity($draft);
-    $key = AutoSaveFallbackStore::targetKey($component);
-    $fallback_store = $this->container->get(AutoSaveFallbackStore::class);
-    self::assertNotNull($fallback_store->getDraft(AutoSaveWorkspace::ID, $key));
-    $workspace = Workspace::load(AutoSaveWorkspace::ID);
-    self::assertNotNull($workspace);
-
-    // The 'administer components' permission grants update access to the
-    // Component itself, but not to the code component it was generated from.
-    $component_admin = $this->createUser(['view any workspace', 'edit any workspace', Component::ADMIN_PERMISSION]);
-    self::assertInstanceOf(User::class, $component_admin);
-    $this->setCurrentUser($component_admin);
-    try {
-      $workspace->publish();
-      self::fail('Publishing a generated Component draft without update access to its code component must throw.');
-    }
-    catch (WorkspacePublishValidationException $e) {
-      $violation_sets = $e->getViolationSets();
-      self::assertCount(1, $violation_sets);
-      $violation = $violation_sets[0]->get(0);
-      self::assertSame('You do not have permission to update Hero draft.', (string) $violation->getMessage());
-      self::assertSame(AutoSaveManager::getAutoSaveKey($component), $violation->getPropertyPath());
-    }
-    $live = Component::load($component->id());
-    self::assertInstanceOf(Component::class, $live);
-    self::assertSame('Hero', $live->label(), 'Live is untouched.');
-    self::assertNotNull($fallback_store->getDraft(AutoSaveWorkspace::ID, $key), 'The draft is still pending.');
-
-    // The 'administer code components' permission grants update access to the
-    // code component, which is what publishing its generated Component needs.
-    $code_component_admin = $this->createUser(['view any workspace', 'edit any workspace', JavaScriptComponent::ADMIN_PERMISSION]);
-    self::assertInstanceOf(User::class, $code_component_admin);
-    $this->setCurrentUser($code_component_admin);
-    $this->publishInTransaction($workspace);
-    $live = Component::load($component->id());
-    self::assertInstanceOf(Component::class, $live);
-    self::assertSame('Hero draft', $live->label());
-    self::assertNull($fallback_store->getDraft(AutoSaveWorkspace::ID, $key));
-  }
-
-  /**
-   * Without its code component, a generated Component's draft is checked alone.
-   *
-   * Deleting a code component through the entity API also deletes its
-   * Component and that Component's draft, so this deletes only the code
-   * component's config, leaving the draft behind.
-   */
-  public function testGeneratedComponentPublishWithoutCodeComponentIsGatedByComponentAccess(): void {
-    $code_component = self::createLiveCodeComponent();
-    $component = Component::load('js.' . $code_component->id());
-    self::assertInstanceOf(Component::class, $component);
-    $draft = clone $component;
-    $draft->set('label', 'Hero draft');
-    $this->autoSaveManager()->saveEntity($draft);
-    $key = AutoSaveFallbackStore::targetKey($component);
-    $fallback_store = $this->container->get(AutoSaveFallbackStore::class);
-    $this->container->get(ConfigFactoryInterface::class)->getEditable($code_component->getConfigDependencyName())->delete();
-    $this->container->get(EntityTypeManagerInterface::class)->getStorage(JavaScriptComponent::ENTITY_TYPE_ID)->resetCache();
-    self::assertNull(JavaScriptComponent::load((string) $code_component->id()));
-    self::assertNotNull(Component::load($component->id()));
-    self::assertNotNull($fallback_store->getDraft(AutoSaveWorkspace::ID, $key));
-    $workspace = Workspace::load(AutoSaveWorkspace::ID);
-    self::assertNotNull($workspace);
-
-    // With the code component gone, the 'administer code components'
-    // permission no longer grants it: the check runs against the Component.
-    $code_component_admin = $this->createUser(['view any workspace', 'edit any workspace', JavaScriptComponent::ADMIN_PERMISSION]);
-    self::assertInstanceOf(User::class, $code_component_admin);
-    $this->setCurrentUser($code_component_admin);
-    try {
-      $workspace->publish();
-      self::fail('Publishing a Component draft without update access to the Component must throw.');
-    }
-    catch (WorkspacePublishValidationException $e) {
-      $violation_sets = $e->getViolationSets();
-      self::assertCount(1, $violation_sets);
-      $violation = $violation_sets[0]->get(0);
-      self::assertSame('You do not have permission to update Hero draft.', (string) $violation->getMessage());
-      self::assertSame(AutoSaveManager::getAutoSaveKey($component), $violation->getPropertyPath());
-    }
-    $live = Component::load($component->id());
-    self::assertInstanceOf(Component::class, $live);
-    self::assertSame('Hero', $live->label(), 'Live is untouched.');
-    self::assertNotNull($fallback_store->getDraft(AutoSaveWorkspace::ID, $key), 'The draft is still pending.');
-  }
-
-  /**
-   * A staged config translation gets the access and validation gates too.
+   * A staged config translation gets the validation gate too.
    *
    * StagedLanguageConfigOverride drafts are hidden from the pending list but
    * are staged to Live with the other config drafts, with or without a pending
@@ -1765,29 +1642,8 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertSame([], $manager->getAllAutoSaveList(with_entities: FALSE, with_conflicts: FALSE), 'The translation draft is not a listed item.');
     self::assertCount(1, $store->getAllDrafts(AutoSaveWorkspace::ID));
 
-    // The setUp user is uid 1, which bypasses access checks. This user may
-    // work in the workspace but lacks the page variant's admin permission.
-    $admin = $this->container->get(AccountProxyInterface::class)->getAccount();
-    $editor = $this->createUser(['view any workspace', 'edit any workspace']);
-    self::assertInstanceOf(User::class, $editor);
-    $this->setCurrentUser($editor);
-    try {
-      $workspace->publish();
-      self::fail('Publishing a translation draft the current user may not update must throw.');
-    }
-    catch (WorkspacePublishValidationException $e) {
-      $violation_sets = $e->getViolationSets();
-      self::assertCount(1, $violation_sets);
-      $violation = $violation_sets[0]->get(0);
-      self::assertSame("You do not have permission to update fr translation of $config_name.", (string) $violation->getMessage());
-      self::assertSame(AutoSaveManager::getAutoSaveKey($override), $violation->getPropertyPath());
-    }
-    self::assertTrue($language_manager->getLanguageConfigOverride('fr', $config_name)->isNew(), 'Live has no translation.');
-    self::assertCount(1, $store->getAllDrafts(AutoSaveWorkspace::ID), 'The draft is still staged.');
-
-    // With access, the merged base and translation data is validated against
-    // the base entity's schema: an empty label is not a `required_label`.
-    $this->setCurrentUser($admin);
+    // The merged base and translation data is validated against the base
+    // entity's schema: an empty label is not a `required_label`.
     try {
       $workspace->publish();
       self::fail('Publishing an invalid translation draft must throw.');
@@ -3567,10 +3423,11 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
   }
 
   /**
-   * ACCESS: a user without `publish` access to the workspace is refused.
+   * ACCESS: `publish` access to the workspace is the only access check.
    *
-   * The user may update every item, so only the workspace check refuses them.
-   * Then a user who may also publish the workspace publishes.
+   * The first user may update every item, so only the workspace check refuses
+   * them. Then a user who may publish the workspace, but update no item,
+   * publishes the content and the config draft.
    *
    * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publish()
    */
@@ -3607,52 +3464,17 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', $id), 'The draft is still staged.');
     $this->assertConfigDraftNotPublished($component_key);
 
-    // Item update access comes from the content and code component
-    // permissions, not the workspace ones.
-    $publisher_user = $this->createUser(['view any workspace', 'edit any workspace', 'administer entity_test content', JavaScriptComponent::ADMIN_PERMISSION]);
+    // Update access is checked by the routes that stage a draft, not here.
+    $publisher_user = $this->createUser([AutoSaveManager::PUBLISH_PERMISSION]);
     self::assertInstanceOf(User::class, $publisher_user);
     $this->setCurrentUser($publisher_user);
     self::assertSame(2, $this->canvasPublisher()->publish(AutoSaveWorkspace::ID));
     $live = $storage->loadUnchanged($id);
     self::assertInstanceOf(EntityTestMulRevPub::class, $live);
     self::assertSame('staged draft', $live->get('name')->value);
-  }
-
-  /**
-   * ACCESS: `publish` access to the workspace doesn't grant item access.
-   *
-   * The pre-publish subscriber still refuses an item the user may not update.
-   *
-   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publish()
-   * @see \Drupal\canvas\EventSubscriber\AutoSave\AutoSaveWorkspacePublishSubscriber::onPrePublish()
-   */
-  public function testPublishChecksItemAccess(): void {
-    $entity = EntityTestMulRevPub::create(['name' => 'live', 'status' => TRUE]);
-    $entity->save();
-    $id = (string) $entity->id();
-    $draft = clone $entity;
-    $draft->set('name', 'staged draft');
-    $this->autoSaveManager()->saveEntity($draft);
-
-    // May publish the workspace, but lacks 'administer entity_test content'.
-    $editor = $this->createUser(['view any workspace', 'edit any workspace']);
-    self::assertInstanceOf(User::class, $editor);
-    $this->setCurrentUser($editor);
-    try {
-      $this->canvasPublisher()->publish(AutoSaveWorkspace::ID);
-      self::fail('Publishing a draft the current user may not update must throw.');
-    }
-    catch (WorkspacePublishValidationException $e) {
-      $violation_sets = $e->getViolationSets();
-      self::assertCount(1, $violation_sets);
-      $violation = $violation_sets[0]->get(0);
-      self::assertSame('You do not have permission to update staged draft.', (string) $violation->getMessage());
-      self::assertSame(AutoSaveManager::getAutoSaveKey($entity), $violation->getPropertyPath());
-    }
-    $live = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub')->loadUnchanged($id);
-    self::assertInstanceOf(EntityTestMulRevPub::class, $live);
-    self::assertSame('live', $live->get('name')->value, 'Live is untouched.');
-    self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', $id), 'The draft is still staged.');
+    $component = $this->container->get(EntityTypeManagerInterface::class)->getStorage(JavaScriptComponent::ENTITY_TYPE_ID)->loadUnchanged('hero');
+    self::assertInstanceOf(JavaScriptComponent::class, $component);
+    self::assertSame('console.log("draft")', $component->get('js')['original']);
   }
 
   private function canvasPublisher(): CanvasWorkspacePublisher {

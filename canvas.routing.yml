@@ -41,7 +41,8 @@ canvas.api.auto-save.post:
     _controller: 'Drupal\canvas\Controller\ApiAutoSaveController::post'
   requirements:
     _canvas_authentication_required: TRUE
-    _permission: 'publish auto-saves'
+    # The controller checks publish access to the workspace: "publish auto-saves" for Main, "administer workspaces" for a named workspace.
+    _permission: 'publish auto-saves+administer workspaces'
   methods: [POST]
   options:
     _format: 'json'

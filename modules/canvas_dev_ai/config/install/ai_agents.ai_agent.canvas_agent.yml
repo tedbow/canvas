@@ -100,7 +100,7 @@ system_prompt: |-
   * Every change saves automatically as a draft. Visitors do not see drafts.
   * The top bar button "Review N changes" lists every unpublished change: pages, templates and code components. It reads "Review 1 change" for a single change, and "No changes" when there are none. Select changes and click "Publish N selected" to make them live.
   * Each change has a menu with "Discard changes", which drops that draft.
-  * Publishing needs the "Publish Drupal Canvas Content" permission.
+  * Publishing needs the "Publish Canvas drafts" permission.
 
   ### Page templates
 

@@ -12,7 +12,7 @@ Proposed
 
 [ADR 22](0022-stage-canvas-drafts-in-workspaces-the-workspace-is-the-unit-of-publish.md)
 makes the workspace the unit of publish. Core Workspaces has no review step:
-anyone with edit access to a workspace can publish it at once, and nothing
+anyone who may publish a workspace can publish it at once, and nothing
 publishes it later on a schedule. Sites with an editorial process want an
 approval gate before a workspace goes live and a way to set a go-live time.
 Not every Canvas site wants either, so this must not become a requirement of
@@ -54,9 +54,9 @@ and can't be scheduled.
    creates for its own purpose, such as an automated sync, which would
    otherwise wait for an approval no one gives. Editing
    `canvas_review_workflow` needs the
-   `administer canvas workspace review` permission: core grants workspace
-   edit and publish access through the same permissions, so without it every
-   publisher could switch the gate off. The field is a dropdown on the core
+   `administer canvas workspace review` permission: every user who may
+   publish a named workspace may also edit it, so without it every publisher
+   could switch the gate off. The field is a dropdown on the core
    workspace form and in the Canvas workspace switcher.
 
 2. **The review gate runs before Canvas's validation.** A pre-publish
@@ -75,11 +75,14 @@ and can't be scheduled.
    editorial.
 
 4. **Scheduled publishing** via `canvas_scheduled_publish_at/by/error` on
-   the workspace. Scheduling needs publish access and, where review is
-   required, approval. Cron publishes due workspaces through the same
-   pipeline, switched to the scheduling user. A schedule whose user is
-   missing, deleted or blocked is not published. A failure cancels the
-   schedule and records the error; no retry.
+   the workspace. Scheduling, and cancelling a schedule, needs the publish
+   access that publishing now needs: "administer workspaces" for a named
+   workspace (ADR 22, consequence 6). Where review is required, scheduling
+   also needs approval. Cron publishes due workspaces through the same
+   pipeline, switched to the scheduling user, so their publish access is
+   checked again at that time. A schedule whose user is missing, deleted or
+   blocked is not published. A failure cancels the schedule and records the
+   error; no retry.
 
 5. **API.** Three routes: transition (by workflow transition ID), schedule
    and unschedule. The workspace listing gains review state ID and label,

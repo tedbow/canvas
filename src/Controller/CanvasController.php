@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Drupal\canvas\Controller;
 
-use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
 use Drupal\canvas\CanvasUriDefinitions;
@@ -215,19 +214,16 @@ HTML;
     $site_url = rtrim(Url::fromRoute('<front>')->setAbsolute()->toString(), '/');
     $site_url_cacheability = (new CacheableMetadata())->setCacheContexts(['url.site']);
 
-    // Publishing needs the Canvas permission for the route and publish access
-    // to the staging workspace; hide the button when either is missing. For
-    // Main the Canvas permission is that access; a named workspace needs
-    // core's.
+    // Publishing needs publish access to the staging workspace; hide the
+    // button without it. Every permission that grants it also passes the
+    // publish route's requirement.
     // @see \Drupal\canvas\Controller\ApiAutoSaveController::post()
     // @see \Drupal\canvas\Workspace\CanvasMainWorkspaceProvider::checkAccess()
-    $publish_access = AccessResult::allowedIfHasPermission($this->currentUser, AutoSaveManager::PUBLISH_PERMISSION);
-    if ($publish_access->isAllowed()) {
-      $staging_workspace = $this->entityTypeManager->getStorage('workspace')->load($this->workspaceAutoSave->getStagingWorkspaceId());
-      $publish_access = $staging_workspace === NULL
-        ? AccessResult::forbidden('The staging workspace does not exist.')
-        : $publish_access->andIf($staging_workspace->access('publish', $this->currentUser, TRUE));
-    }
+    // @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
+    $staging_workspace = $this->entityTypeManager->getStorage('workspace')->load($this->workspaceAutoSave->getStagingWorkspaceId());
+    $publish_access = $staging_workspace === NULL
+      ? AccessResult::forbidden('The staging workspace does not exist.')
+      : $staging_workspace->access('publish', $this->currentUser, TRUE);
 
     return (new HtmlResponse($this->buildHtml()))
       ->addCacheableDependency($extensions)

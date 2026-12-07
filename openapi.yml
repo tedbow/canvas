@@ -369,7 +369,7 @@ paths:
           description: The body lacks `workspace` or `pendingChanges`.
           $ref: '#/components/responses/ClientErrorResponse'
         '403':
-          description: The user lacks the Canvas publish permission or core's publish access to the active workspace.
+          description: The user lacks publish access to the workspace. Main requires the "publish auto-saves" or "administer workspaces" permission; a named workspace requires "administer workspaces".
           $ref: '#/components/responses/ClientErrorResponse'
         '422':
           description: 'One or more entities have failed validation during publishing'

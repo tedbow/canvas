@@ -106,8 +106,12 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
 
   /**
    * The normalized representation the API uses for a workspace.
+   *
+   * The editor has core's edit permissions, which publish no workspace.
+   *
+   * @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
    */
-  private static function normalized(string $id, string $label, bool $is_active, int $pending = 0, bool $can_delete = TRUE, bool $can_publish = TRUE): array {
+  private static function normalized(string $id, string $label, bool $is_active, int $pending = 0, bool $can_delete = TRUE, bool $can_publish = FALSE): array {
     return [
       'id' => $id,
       'label' => $label,
@@ -155,6 +159,15 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
       'activeWorkspaceId' => NULL,
       'canCreate' => TRUE,
     ], $data);
+
+    // "administer workspaces" publishes named workspaces and Main.
+    $this->setCurrentUser($this->createEditor(['administer workspaces']));
+    $data = self::decodeResponse($this->request($this->jsonRequest('GET', self::listUrl(), with_csrf_token: FALSE)));
+    \usort($data['data'], static fn (array $a, array $b): int => \strcmp($a['id'], $b['id']));
+    self::assertSame([
+      ['delete' => TRUE, 'publish' => TRUE],
+      ['delete' => FALSE, 'publish' => TRUE],
+    ], \array_column($data['data'], 'access'));
 
     // Only workspaces the user may view are listed. Main is owned by uid 1.
     $viewer = $this->createEditor(['view own workspace']);

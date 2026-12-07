@@ -12,7 +12,9 @@ use Drupal\Core\Access\AccessResultInterface;
 use Drupal\Core\Entity\EntityInterface;
 use Drupal\Core\Hook\Attribute\Hook;
 use Drupal\Core\Hook\Order\OrderAfter;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\workspaces\Hook\EntityOperations;
+use Drupal\workspaces\Provider\DefaultWorkspaceProvider;
 use Drupal\workspaces\WorkspaceInterface;
 
 /**
@@ -112,15 +114,30 @@ final class WorkspaceAutoSaveRevisionHooks {
    * Implements hook_ENTITY_TYPE_access() for workspace entities.
    *
    * Grants the view access core needs while a bookkeeping switch is entering
-   * a workspace. Access to Main is decided by its workspace provider.
+   * a workspace.
+   *
+   * Publishing a named workspace requires "administer workspaces", as core's
+   * publish form does, so every publish surface (Canvas, core's form, a
+   * scheduled publish) applies one rule. "Named" is every workspace of core's
+   * default provider, which would also allow "edit own workspace" and "edit
+   * any workspace". Access to Main, and to a workspace a module creates with
+   * its own provider, is decided by its workspace provider.
+   *
+   * Reads the stored provider ID rather than loading the provider, so it
+   * works for a workspace whose provider is not registered.
    *
    * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::executeInWorkspaceUnchecked()
    * @see \Drupal\canvas\Workspace\CanvasMainWorkspaceProvider::checkAccess()
+   * @see \Drupal\canvas\Controller\ApiWorkspaceController::isCanvasManaged()
+   * @see \Drupal\workspaces\Provider\WorkspaceProviderBase::checkAccess()
    */
   #[Hook('workspace_access')]
-  public function workspaceAccess(WorkspaceInterface $workspace, string $operation): AccessResultInterface {
+  public function workspaceAccess(WorkspaceInterface $workspace, string $operation, AccountInterface $account): AccessResultInterface {
     if ($operation === 'view' && $this->workspaceAutoSave->isUncheckedSwitchInto((string) $workspace->id())) {
       return AccessResult::allowed()->setCacheMaxAge(0);
+    }
+    if ($operation === 'publish' && $workspace->get('provider')->value === DefaultWorkspaceProvider::getId()) {
+      return AccessResult::forbiddenIf(!$account->hasPermission('administer workspaces'), 'Publishing a workspace requires the "administer workspaces" permission.')->cachePerPermissions();
     }
     return AccessResult::neutral();
   }

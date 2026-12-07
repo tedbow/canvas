@@ -28,7 +28,7 @@ administer page template:
 # @see \Drupal\canvas\Entity\ContentTemplate::ADMIN_PERMISSION
 administer content templates:
   title: 'Administer content templates'
-  description: 'Create and edit content templates and their exposed slots, including creating canvas_slot_* fields with their database tables. Publishing template changes also requires the "Publish Drupal Canvas Content" permission.'
+  description: 'Create and edit content templates and their exposed slots, including creating canvas_slot_* fields with their database tables. Publishing template changes also requires the "Publish Canvas drafts" permission.'
   # Restricted like the Field UI's "administer {entity_type} fields", as
   # exposing a slot can create a field storage.
   # @see \Drupal\canvas\Controller\ApiContentTemplateSlotFieldController::create()
@@ -54,5 +54,5 @@ delete canvas_page:
   description: 'Delete a Drupal Canvas page.'
 
 publish auto-saves:
-  title: 'Publish Drupal Canvas Content'
-  description: 'Update entities with auto-saved changes in Drupal Canvas (requires "update" access for those entities).'
+  title: 'Publish Canvas drafts'
+  description: 'Publish the Main workspace and discard drafts in Drupal Canvas. Publishing a named workspace requires "Administer workspaces" instead.'

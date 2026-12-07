@@ -25,7 +25,6 @@ use Drupal\canvas\PropSource\PropSource;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
 use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\Core\Cache\CacheableJsonResponse;
-use Drupal\Core\Entity\EntityInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Extension\ModuleInstallerInterface;
@@ -754,7 +753,7 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
   }
 
   public static function providerCases(): iterable {
-    yield 'unauthorized' => [FALSE, "The 'publish auto-saves' permission is required."];
+    yield 'unauthorized' => [FALSE, "The following permissions are required: 'publish auto-saves' OR 'administer workspaces'."];
     yield 'authorized' => [TRUE, NULL];
   }
 
@@ -976,20 +975,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $library->set('css', $css);
     $autoSave->saveEntity($library);
 
-    // The grouped per-item violation the publish emits for missing update
-    // access.
-    $access_error = static fn (EntityInterface $entity): array => [
-      'detail' => \sprintf('You do not have permission to update %s.', (string) $entity->label()),
-      'source' => [
-        'pointer' => AutoSaveManager::getAutoSaveKey($entity),
-      ],
-      'meta' => [
-        'entity_type' => $entity->getEntityTypeId(),
-        'entity_id' => $entity->id(),
-        'label' => $entity->label(),
-        ApiAutoSaveController::AUTO_SAVE_KEY => AutoSaveManager::getAutoSaveKey($entity),
-      ],
-    ];
     // Node 2's draft has invalid component inputs, so every publish attempt
     // reports them until fixed. Empty string props are unset before publish so
     // 'required' applies.
@@ -1036,30 +1021,10 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
       ],
     ];
 
-    // Publish validates and access-checks everything pending; any failure
-    // blocks it all. Missing update access on the code component, library
-    // assets and staged config update, plus node 2's invalid draft, are
-    // reported together, ordered by auto-save key.
-    $response = $this->makePublishAllRequest();
-    self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode());
-    self::assertEquals([
-      'errors' => [
-        $access_error($library),
-        $access_error($code_component),
-        ...$node2_errors,
-        $access_error($staged_set_homepage),
-      ],
-    ], self::decodeResponse($response));
-    $this->assertSiteHomepage('/user/login');
-
-    // Grant the missing update access.
-    $this->setUpCurrentUser(permissions: [
-      ...$permissions,
-      AssetLibrary::ADMIN_PERMISSION,
-      JavaScriptComponent::ADMIN_PERMISSION,
-      'administer site configuration',
-    ]);
-
+    // Publish validates everything pending; any failure blocks it all. It
+    // checks no per-item update access: this user may not update the code
+    // component, the library or the staged config update, and only their
+    // validation errors are reported.
     $response = $this->makePublishAllRequest();
     $json = json_decode((string) $response->getContent(), TRUE);
     self::assertEquals(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode());
@@ -1612,10 +1577,28 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $summer_node = $this->stageArticleDraft('summer', 'Summer title');
     $activate = fn (string $id): Response => $this->request($this->sessionRequest('POST', Url::fromRoute('canvas.api.workspaces.activate', ['workspace' => $id])->toString(), []));
 
-    // The reviewed workspace publishes.
+    // The Canvas publish permission passes the route requirement, but it and
+    // core's edit permissions do not publish a named workspace.
+    // @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
     $activate('campaign');
     $reviewed = $this->reviewedChanges();
     self::assertCount(1, $reviewed);
+    try {
+      $this->publishReviewed('campaign', $reviewed);
+      self::fail('Publishing a named workspace without "administer workspaces" must be refused.');
+    }
+    catch (AccessDeniedHttpException $e) {
+      self::assertSame('You do not have permission to publish the "Campaign" workspace.', $e->getMessage());
+    }
+    self::assertSame('Live title', $this->liveTitle($campaign_node));
+    // A role can only be saved outside a workspace.
+    $this->startNewRequest(FALSE);
+    foreach ($editor->getRoles(TRUE) as $rid) {
+      user_role_grant_permissions($rid, ['administer workspaces']);
+    }
+    $this->container->get(EntityTypeManagerInterface::class)->getAccessControlHandler('workspace')->resetCache();
+
+    // The reviewed workspace publishes.
     $response = $this->publishReviewed('campaign', $reviewed);
     self::assertSame(Response::HTTP_OK, $response->getStatusCode());
     self::assertSame('Campaign title', $this->liveTitle($campaign_node));
@@ -1662,7 +1645,8 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $reviewed = $this->reviewedChanges();
     $this->startNewRequest(FALSE);
     foreach ($editor->getRoles(TRUE) as $rid) {
-      user_role_revoke_permissions($rid, ['view any workspace']);
+      // "administer workspaces" grants view access too.
+      user_role_revoke_permissions($rid, ['view any workspace', 'administer workspaces']);
     }
     $this->container->get(EntityTypeManagerInterface::class)->getAccessControlHandler('workspace')->resetCache();
     try {
@@ -2155,8 +2139,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $this->setUpCurrentUser(permissions: [
       Page::EDIT_PERMISSION,
       AutoSaveManager::PUBLISH_PERMISSION,
-      // Workspace publish access maps to the edit permissions.
-      'edit any workspace',
     ]);
     $autoSave = $this->container->get(AutoSaveManager::class);
     \assert($autoSave instanceof AutoSaveManager);
@@ -2399,9 +2381,14 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
   }
 
   /**
-   * Tests that one inaccessible item aborts the whole workspace publish.
+   * Publish checks no per-item update access.
+   *
+   * Publish access to the workspace decides who publishes. The Canvas routes
+   * that stage a draft check update access; publish does not check it again.
+   *
+   * @see \Drupal\canvas\EventSubscriber\AutoSave\AutoSaveWorkspacePublishSubscriber::onPrePublish()
    */
-  public function testPublishAutoSaveItemsAccessCheckWithMixedAccess(): void {
+  public function testPublishChecksNoPerItemUpdateAccess(): void {
     /** @var \Drupal\canvas\AutoSave\AutoSaveManager $autoSave */
     $autoSave = $this->container->get(AutoSaveManager::class);
 
@@ -2439,8 +2426,8 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $auto_save_data = $autoSave->getAllAutoSaveList(FALSE, FALSE);
     self::assertCount(3, $auto_save_data, 'Only the 3 auto-saves exist that were just created are present.');
 
-    // Without update access to the Page items, the whole publish aborts
-    // with per-item violations; the accessible article isn't published either.
+    // This user may not update the Page items, and publishes them with the
+    // article.
     $this->setUpCurrentUser(permissions: [
       'access content',
       'edit any article content',
@@ -2450,29 +2437,8 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $available_to_publish = $this->getAutoSaveStatesFromServer();
     self::assertSame(\array_keys($auto_save_data), \array_keys($available_to_publish));
     $response = $this->makePublishAllRequest();
-    self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode());
-    $response_content = self::decodeResponse($response);
-    $this->assertDataCompliesWithApiSpecification($response_content['errors'][0], 'Error');
-    $access_error = static fn (Page $page): array => [
-      'detail' => \sprintf('You do not have permission to update %s.', (string) $page->label()),
-      'source' => [
-        'pointer' => AutoSaveManager::getAutoSaveKey($page),
-      ],
-      'meta' => [
-        'entity_type' => Page::ENTITY_TYPE_ID,
-        'entity_id' => $page->id(),
-        'label' => $page->label(),
-        ApiAutoSaveController::AUTO_SAVE_KEY => AutoSaveManager::getAutoSaveKey($page),
-      ],
-    ];
-    self::assertEquals([
-      'errors' => [
-        $access_error($inaccessible_page_one),
-        $access_error($inaccessible_page_two),
-      ],
-    ], $response_content);
+    self::assertSame(['message' => 'Successfully published 3 items.'], self::decodeResponse($response));
 
-    // Nothing went live; every draft survived.
     $page_one_id = $inaccessible_page_one->id();
     $page_two_id = $inaccessible_page_two->id();
     $article_id = $accessible_article->id();
@@ -2480,11 +2446,11 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     self::assertNotNull($page_two_id);
     self::assertNotNull($article_id);
     $page_storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage(Page::ENTITY_TYPE_ID);
-    self::assertSame('Publish Access Denied Page One', $page_storage->loadUnchanged($page_one_id)?->label());
-    self::assertSame('Publish Access Denied Page Two', $page_storage->loadUnchanged($page_two_id)?->label());
+    self::assertSame('Publish Access Denied Page One Modified', $page_storage->loadUnchanged($page_one_id)?->label());
+    self::assertSame('Publish Access Denied Page Two Modified', $page_storage->loadUnchanged($page_two_id)?->label());
     $node_storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('node');
-    self::assertSame('Publish Access Allowed Article', $node_storage->loadUnchanged($article_id)?->label());
-    self::assertSame(\array_keys($auto_save_data), \array_keys($autoSave->getAllAutoSaveList(FALSE, FALSE)));
+    self::assertSame('Publish Access Allowed Article Modified', $node_storage->loadUnchanged($article_id)?->label());
+    self::assertSame([], $autoSave->getAllAutoSaveList(FALSE, FALSE));
   }
 
   private function assertSiteHomepage(string $path): void {

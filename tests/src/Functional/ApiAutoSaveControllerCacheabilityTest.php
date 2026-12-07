@@ -71,9 +71,9 @@ final class ApiAutoSaveControllerCacheabilityTest extends FunctionalTestBase {
    * `WorkspaceManager::doSwitchWorkspace()` skips the check under CLI, so
    * kernel tests can't cover this.
    *
-   * Publishing a pending change needs update access to its entity, and update
-   * access to a bundle with a Canvas field grants Canvas UI access. So the
-   * pending change is to a node of a bundle without a Canvas field.
+   * The publisher has no update access to the pending change's entity:
+   * publishing does not need it, and update access to a bundle with a Canvas
+   * field would grant Canvas UI access.
    *
    * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publish()
    * @see \Drupal\canvas\Workspace\CanvasMainWorkspaceProvider::checkAccess()
@@ -87,7 +87,6 @@ final class ApiAutoSaveControllerCacheabilityTest extends FunctionalTestBase {
     self::assertNotNull($node_id);
     $publisher = $this->createUser([
       'access content',
-      'edit any no_canvas_field content',
       AutoSaveManager::PUBLISH_PERMISSION,
     ]);
     self::assertInstanceOf(AccountInterface::class, $publisher);

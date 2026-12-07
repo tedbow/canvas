@@ -72,9 +72,6 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
       self::transitionPermission('submit_for_review'),
       self::transitionPermission('approve'),
       self::transitionPermission('send_back'),
-      // Scheduled publish runs the pipeline's update access checks as this
-      // user.
-      'administer entity_test content',
     ]);
     self::assertInstanceOf(User::class, $admin);
     $this->setCurrentUser($admin);
@@ -150,8 +147,8 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
       self::assertSame('This workspace has no review workflow.', $e->getMessage());
     }
 
-    // Core grants edit and publish access to a workspace together, so
-    // choosing the review workflow needs its own permission. Without it a new
+    // Workspace `update` access does not decide who reviews, so choosing the
+    // review workflow needs its own permission. Without it a new
     // workspace keeps the default. Entity form displays hide a field the
     // user may not edit.
     // @see \Drupal\Core\Entity\Entity\EntityFormDisplay::buildForm()
@@ -723,9 +720,26 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertInstanceOf(EntityTestMulRevPub::class, $unpublished);
     self::assertSame('live', $unpublished->get('name')->value);
 
+    // The same refusal when the scheduler has core's workspace edit
+    // permissions, which no longer publish a named workspace.
+    // @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
+    $workspace_editor = $this->createUser(['view any workspace', 'edit any workspace']);
+    self::assertInstanceOf(User::class, $workspace_editor);
+    $workspace = $this->campaign();
+    $workspace->set('canvas_workspace_status', WorkspaceReview::STATUS_APPROVED);
+    $workspace->set('canvas_scheduled_publish_at', $due);
+    $workspace->set('canvas_scheduled_publish_by', $workspace_editor->id());
+    $workspace->save();
+    self::assertSame(0, $scheduler->publishDue());
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
+    self::assertSame('You do not have permission to publish the "campaign" workspace.', $this->campaign()->get('canvas_scheduled_publish_error')->value);
+    $unpublished = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub')->loadUnchanged((string) $entity->id());
+    self::assertInstanceOf(EntityTestMulRevPub::class, $unpublished);
+    self::assertSame('live', $unpublished->get('name')->value);
+
     // Approved and due, but the schedule records no user or a blocked one:
     // cron does not fall back to another account.
-    $blocked = $this->createUser(['administer workspaces', 'administer entity_test content']);
+    $blocked = $this->createUser(['administer workspaces']);
     self::assertInstanceOf(User::class, $blocked);
     $blocked->block()->save();
     foreach ([
@@ -796,6 +810,14 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertSame(WorkspaceReview::STATUS_IN_REVIEW, $this->review()->getStatus($this->campaign()));
     $this->assertRefused(AccessDeniedHttpException::class, 'POST', $status_url, ['transition' => 'approve']);
 
+    // Scheduling needs the access publishing needs: core's edit permissions
+    // do not grant it.
+    // @see \Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks::workspaceAccess()
+    $this->assertRefused(AccessDeniedHttpException::class, 'POST', $schedule_url, ['publishAt' => $future]);
+    $publisher = $this->createUser([JavaScriptComponent::ADMIN_PERMISSION, 'view any workspace', 'administer workspaces']);
+    self::assertInstanceOf(User::class, $publisher);
+    $this->setCurrentUser($publisher);
+
     // Scheduling: the body, and the same review gate as publishing.
     $this->assertRefused(BadRequestHttpException::class, 'POST', $schedule_url, []);
     $this->assertRefused(BadRequestHttpException::class, 'POST', $schedule_url, ['publishAt' => (string) $future]);
@@ -812,7 +834,7 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     $normalized = self::decodeResponse($response);
     self::assertSame($future, $normalized['scheduledPublishAt']);
     self::assertNull($normalized['scheduledPublishError']);
-    self::assertSame((string) $editor->id(), (string) $this->campaign()->get('canvas_scheduled_publish_by')->target_id);
+    self::assertSame((string) $publisher->id(), (string) $this->campaign()->get('canvas_scheduled_publish_by')->target_id);
 
     // Cancelling the schedule also clears the error of the last failed publish.
     $workspace = $this->campaign();
@@ -826,6 +848,15 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
     self::assertNull($this->campaign()->get('canvas_scheduled_publish_by')->target_id);
     self::assertNull($this->campaign()->get('canvas_scheduled_publish_error')->value);
+
+    // Cancelling a schedule needs the same access: scheduling again for the editor,
+    // who may not publish the workspace, is refused.
+    $response = $this->request($this->jsonRequest('POST', $schedule_url, ['publishAt' => $future]));
+    self::assertSame(Response::HTTP_OK, $response->getStatusCode());
+    $this->setCurrentUser($editor);
+    $this->assertRefused(AccessDeniedHttpException::class, 'DELETE', $schedule_url, NULL);
+    self::assertSame($future, (int) $this->campaign()->get('canvas_scheduled_publish_at')->value);
+    $this->setCurrentUser($publisher);
 
     // The Main workspace is outside the review process: it cannot be sent
     // for review, and it can be scheduled without approval.
