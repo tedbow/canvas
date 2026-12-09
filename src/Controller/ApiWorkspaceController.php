@@ -171,8 +171,10 @@ final class ApiWorkspaceController extends ApiControllerBase {
    * workspaces of core's default provider, which it creates and publishes.
    * Sub-workspaces can't be published, and a workspace of another module's
    * provider belongs to that module. Core keeps both out of its own UI for
-   * the same reasons.
+   * the same reasons. The temporary workspace of a selective publish has its
+   * own provider, so it is not managed either.
    *
+   * @see \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider
    * @see \Drupal\workspaces\WorkspaceListBuilder::getEntityListQuery()
    */
   private static function isCanvasManaged(WorkspaceInterface $workspace): bool {

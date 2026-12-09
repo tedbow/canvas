@@ -8,6 +8,7 @@ use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveFallbackStore;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\Entity\JavaScriptComponent;
+use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\canvas\Workspace\WorkspaceMachineName;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
 use Drupal\Core\Access\CsrfTokenGenerator;
@@ -144,6 +145,9 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
     self::assertInstanceOf(Workspace::class, $foreign);
     self::assertSame('canvas_test_foreign', $foreign->get('provider')->value);
     self::assertTrue($foreign->access('view', $this->editor));
+    // The temporary workspace of a selective publish is never listed.
+    // @see \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider
+    Workspace::create(['id' => CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . 'a', 'label' => 'Temporary', 'provider' => CanvasTempWorkspaceProvider::ID])->save();
 
     $response = $this->request($this->jsonRequest('GET', self::listUrl(), with_csrf_token: FALSE));
     self::assertSame(Response::HTTP_OK, $response->getStatusCode());

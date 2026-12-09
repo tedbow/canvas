@@ -12,6 +12,7 @@ use Drupal\canvas\Entity\Page;
 use Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber;
 use Drupal\canvas\Workspace\CanvasMainWorkspaceNegotiator;
 use Drupal\canvas\Workspace\CanvasMainWorkspaceProvider;
+use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\canvas\Workspace\MainExcludingWorkspaceSelection;
 use Drupal\Core\Entity\EntityReferenceSelection\SelectionInterface;
 use Drupal\Core\Entity\EntityReferenceSelection\SelectionPluginManagerInterface;
@@ -159,6 +160,52 @@ final class CanvasMainWorkspaceTest extends CanvasKernelTestBase {
     // An existing reference to Main stays valid: every revision that is
     // tracked in Main has one.
     self::assertSame([AutoSaveWorkspace::ID], \array_values($selection->validateReferenceableEntities([AutoSaveWorkspace::ID])));
+  }
+
+  /**
+   * The temporary workspace of a selective publish is not available to users.
+   *
+   * @legacy-covers \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider::checkAccess
+   * @legacy-covers \Drupal\canvas\Workspace\MainExcludingWorkspaceSelection::buildEntityQuery
+   */
+  public function testTemporaryWorkspaceIsNotAvailable(): void {
+    $id = CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . 'a';
+    Workspace::create(['id' => $id, 'label' => 'Temporary', 'provider' => CanvasTempWorkspaceProvider::ID])->save();
+    $temporary = Workspace::load($id);
+    self::assertInstanceOf(WorkspaceInterface::class, $temporary);
+    self::assertInstanceOf(CanvasTempWorkspaceProvider::class, $temporary->getProvider());
+
+    // Not even "administer workspaces" grants an operation on it, in the
+    // Canvas editor or outside it.
+    foreach (['/canvas', '/admin/config/workflow/workspaces'] as $path) {
+      $this->visit($path);
+      foreach (['view', 'update', 'publish', 'delete'] as $operation) {
+        self::assertFalse($temporary->access($operation), "$operation on $path");
+      }
+    }
+    // Core refuses to negotiate or switch to a workspace the user can't view,
+    // so no session can be in it. A CLI process, as this test is, skips that
+    // check.
+    // @see \Drupal\workspaces\WorkspaceManager::doSwitchWorkspace()
+    // Only the Canvas bookkeeping switch of the publisher can enter it.
+    $viewable = $this->container->get(WorkspaceAutoSave::class)->executeInWorkspaceUnchecked(
+      $id,
+      static fn (): bool => $temporary->access('view'),
+    );
+    self::assertTrue($viewable);
+    self::assertFalse($temporary->access('view'));
+
+    // Core's listing page, parent selector and switcher form leave it out.
+    $listed = $this->container->get(EntityTypeManagerInterface::class)->getListBuilder('workspace')->load();
+    self::assertSame(['campaign'], \array_keys($listed));
+    $selection = $this->container->get(SelectionPluginManagerInterface::class)->getInstance([
+      'target_type' => 'workspace',
+      'handler' => 'default',
+    ]);
+    self::assertInstanceOf(SelectionInterface::class, $selection);
+    self::assertSame(['campaign'], \array_keys($selection->getReferenceableEntities()['workspace'] ?? []));
+    self::assertSame(['campaign'], \array_keys($selection->getReferenceableEntities(limit: 50)['workspace'] ?? []));
+    self::assertSame(['campaign'], \array_keys($selection->getReferenceableEntities('a')['workspace'] ?? []));
   }
 
   /**

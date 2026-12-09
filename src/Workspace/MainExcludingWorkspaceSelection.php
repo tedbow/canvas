@@ -16,7 +16,8 @@ use Drupal\workspaces\Plugin\EntityReferenceSelection\WorkspaceSelection;
  * uses the Canvas workspace provider, and core fails when it checks access to
  * it. Sample value generation for a workspace reference field passes a limit.
  *
- * Only Main is left out, and only from the options:
+ * Main and the temporary workspace of a selective publish are left out, and
+ * only from the options:
  * - Workspaces of other providers are not affected.
  * - Validation of an existing reference uses the same entity query and must
  *   keep accepting Main: every revision that is tracked in Main references
@@ -55,6 +56,9 @@ final class MainExcludingWorkspaceSelection extends WorkspaceSelection {
     $query = parent::buildEntityQuery($match, $match_operator);
     if ($this->buildingOptions) {
       $query->condition('id', AutoSaveWorkspace::ID, '<>');
+      // The temporary workspace of a selective publish is never an option.
+      // @see \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider
+      $query->condition('provider', CanvasTempWorkspaceProvider::ID, '<>');
     }
     return $query;
   }

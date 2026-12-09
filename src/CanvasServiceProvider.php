@@ -17,6 +17,7 @@ use Drupal\canvas\Validation\JsonSchema\ContentEntityReferenceObjectConstraint;
 use Drupal\canvas\Validation\JsonSchema\UriSchemeAwareFormatConstraint;
 use Drupal\canvas\Workspace\CanvasMainWorkspaceNegotiator;
 use Drupal\canvas\Workspace\CanvasMainWorkspaceProvider;
+use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\DependencyInjection\ServiceProviderBase;
 use Drupal\Core\Theme\Component\ComponentValidator;
@@ -53,6 +54,10 @@ class CanvasServiceProvider extends ServiceProviderBase {
         ->setPublic(TRUE)
         ->addTag('workspace_negotiator', ['priority' => 10]);
       $container->register(CanvasMainWorkspaceProvider::class)
+        ->setAutowired(TRUE)
+        ->setPublic(TRUE)
+        ->addTag('workspace_provider');
+      $container->register(CanvasTempWorkspaceProvider::class)
         ->setAutowired(TRUE)
         ->setPublic(TRUE)
         ->addTag('workspace_provider');
