@@ -8,6 +8,8 @@ use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
 use Drupal\canvas\Entity\JavaScriptComponent;
+use Drupal\canvas\Workspace\CanvasWorkspacePublisher;
+use Drupal\canvas\Workspace\WorkspaceNormalizer;
 use Drupal\canvas_workflows\Plugin\WorkflowType\WorkspaceReviewWorkflowType;
 use Drupal\canvas_workflows\WorkspaceReview;
 use Drupal\canvas_workflows\WorkspaceReviewAccessException;
@@ -796,19 +798,6 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertInstanceOf(User::class, $editor);
     $this->setCurrentUser($editor);
 
-    // A workspace is reviewed and published as a whole: the Canvas publish
-    // API refuses a selection of its pending changes.
-    // @see \Drupal\canvas\Controller\ApiAutoSaveController::post()
-    $publisher = $this->createUser([AutoSaveManager::PUBLISH_PERMISSION]);
-    self::assertInstanceOf(User::class, $publisher);
-    $this->setCurrentUser($publisher);
-    $this->assertRefused(BadRequestHttpException::class, 'POST', Url::fromRoute('canvas.api.auto-save.post')->toString(), [
-      'workspace' => 'campaign',
-      'pendingChanges' => ['campaign:node:1:en' => 'hash'],
-      'selection' => ['campaign:node:1:en'],
-    ]);
-    $this->setCurrentUser($editor);
-
     // Transitions: the body, the state machine and the permission.
     $this->assertRefused(BadRequestHttpException::class, 'POST', $status_url, []);
     $this->assertRefused(ConflictHttpException::class, 'POST', $status_url, ['transition' => 'approve']);
@@ -1016,6 +1005,107 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertInstanceOf(Workspace::class, $published);
     self::assertTrue(WorkspaceReview::requiresReview($published));
     self::assertFalse($this->review()->isApproved($published));
+  }
+
+  /**
+   * A selection publishes only where the review process allows it.
+   *
+   * @see \Drupal\canvas_workflows\WorkspaceReview::publishSelectionAccess()
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   */
+  public function testPublishSelection(): void {
+    $publisher = $this->container->get(CanvasWorkspacePublisher::class);
+    self::assertInstanceOf(CanvasWorkspacePublisher::class, $publisher);
+    $normalizer = $this->container->get(WorkspaceNormalizer::class);
+    self::assertInstanceOf(WorkspaceNormalizer::class, $normalizer);
+    $workspace_auto_save = $this->container->get(WorkspaceAutoSave::class);
+    self::assertInstanceOf(WorkspaceAutoSave::class, $workspace_auto_save);
+    $storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub');
+    $live_name = static function (EntityTestMulRevPub $entity) use ($storage): ?string {
+      $live = $storage->loadUnchanged((string) $entity->id());
+      self::assertInstanceOf(EntityTestMulRevPub::class, $live);
+      return $live->get('name')->value;
+    };
+    $can_select = fn (): bool => $normalizer->normalize($this->campaign(), NULL)['access']['publishSelection'];
+
+    $selected = EntityTestMulRevPub::create(['name' => 'selected, live', 'status' => TRUE]);
+    $selected->save();
+    $kept = EntityTestMulRevPub::create(['name' => 'kept, live', 'status' => TRUE]);
+    $kept->save();
+    /** @var \Drupal\workspaces\WorkspaceManagerInterface $workspace_manager */
+    $workspace_manager = $this->container->get(WorkspaceManagerInterface::class);
+    $workspace_manager->executeInWorkspace('campaign', function () use ($selected, $kept): void {
+      $auto_save_manager = $this->container->get(AutoSaveManager::class);
+      self::assertInstanceOf(AutoSaveManager::class, $auto_save_manager);
+      foreach ([[$selected, 'selected, draft'], [$kept, 'kept, draft']] as [$entity, $name]) {
+        $draft = clone $entity;
+        $draft->set('name', $name);
+        $auto_save_manager->saveEntity($draft);
+      }
+    });
+    [$selected_key] = \array_values(\array_filter(
+      \array_keys($workspace_auto_save->getAllList('campaign')),
+      static fn (string $key): bool => \str_contains($key, ':' . $selected->id() . ':'),
+    ));
+    $refused = function (string $expected_reason) use ($publisher, $selected_key, $selected, $live_name, $can_select): void {
+      self::assertFalse($can_select());
+      try {
+        $publisher->publishSelected('campaign', [$selected_key]);
+        $this->fail('The selection must be refused.');
+      }
+      catch (WorkspacePublishException $e) {
+        self::assertStringContainsString($expected_reason, $e->getMessage());
+      }
+      self::assertSame('selected, live', $live_name($selected));
+    };
+
+    // The shipped workflow publishes a workspace as a whole, approved or not.
+    $refused('publishes the "Campaign" workspace as a whole');
+    $workspace = $this->campaign();
+    $workspace->set('canvas_workspace_status', WorkspaceReview::STATUS_APPROVED);
+    $workspace->save();
+    $refused('publishes the "Campaign" workspace as a whole');
+
+    // A workflow that allows a selection does so only once the workspace is
+    // approved: the approval then covers every change.
+    $workflow = Workflow::load(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
+    self::assertInstanceOf(Workflow::class, $workflow);
+    $type = $workflow->getTypePlugin();
+    $type->setConfiguration(['allow_partial_publish' => TRUE] + $type->getConfiguration());
+    $workflow->save();
+    $workspace = $this->campaign();
+    $workspace->set('canvas_workspace_status', WorkspaceReview::STATUS_IN_REVIEW);
+    $workspace->save();
+    $refused('must be approved');
+
+    $workspace = $this->campaign();
+    $workspace->set('canvas_workspace_status', WorkspaceReview::STATUS_APPROVED);
+    $workspace->set('canvas_scheduled_publish_at', \time() + 1000);
+    $workspace->save();
+    self::assertTrue($can_select());
+    self::assertSame(1, $publisher->publishSelected('campaign', [$selected_key]));
+    self::assertSame('selected, draft', $live_name($selected));
+    self::assertSame('kept, live', $live_name($kept));
+    // The other change is still pending and still approved, and the schedule
+    // for it stands: nothing that was reviewed changed.
+    self::assertCount(1, $workspace_auto_save->getAllList('campaign'));
+    self::assertTrue($this->review()->isApproved($this->campaign()));
+    self::assertNotNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
+
+    // A workspace without a review workflow has no review to protect.
+    $workflow = Workflow::load(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
+    self::assertInstanceOf(Workflow::class, $workflow);
+    $type = $workflow->getTypePlugin();
+    $type->setConfiguration(['allow_partial_publish' => FALSE] + $type->getConfiguration());
+    $workflow->save();
+    self::assertFalse($can_select());
+    $workspace = $this->campaign();
+    $workspace->set('canvas_review_workflow', NULL);
+    $workspace->save();
+    self::assertTrue($can_select());
+    [$kept_key] = \array_keys($workspace_auto_save->getAllList('campaign'));
+    self::assertSame(1, $publisher->publishSelected('campaign', [$kept_key]));
+    self::assertSame('kept, draft', $live_name($kept));
   }
 
 }

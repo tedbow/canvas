@@ -37,6 +37,7 @@ final class WorkspaceNormalizer {
     private readonly ?WorkspaceManagerInterface $workspaceManager,
     #[Autowire(service: 'workspaces.tracker')]
     private readonly ?WorkspaceTrackerInterface $workspaceTracker,
+    private readonly CanvasWorkspacePublisher $publisher,
   ) {}
 
   private function workspaceTracker(): WorkspaceTrackerInterface {
@@ -73,6 +74,9 @@ final class WorkspaceNormalizer {
       'access' => [
         'delete' => $workspace->access('delete', $this->currentUser),
         'publish' => $workspace->access('publish', $this->currentUser),
+        // Whether a selection of the pending changes may be published, not
+        // only the whole workspace.
+        'publishSelection' => $this->publisher->publishSelectionAccess($workspace)->isAllowed(),
       ],
     ];
     $this->moduleHandler->alter('canvas_workspace_normalize', $data, $workspace);

@@ -6,6 +6,8 @@ namespace Drupal\canvas_workflows;
 
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
 use Drupal\canvas_workflows\Plugin\WorkflowType\WorkspaceReviewWorkflowType;
+use Drupal\Core\Access\AccessResult;
+use Drupal\Core\Access\AccessResultInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\workflows\TransitionInterface;
@@ -237,6 +239,45 @@ final class WorkspaceReview {
    */
   public function isPublishBlocked(WorkspaceInterface $workspace): bool {
     return self::requiresReview($workspace) && !$this->isApproved($workspace);
+  }
+
+  /**
+   * Whether a selection of the workspace's changes may be published.
+   *
+   * A workspace without a review workflow has no review to protect. One with
+   * a review workflow is reviewed as a whole: a selection is published only
+   * when the workflow allows it and the workspace is approved, since the
+   * approval then covers every change. The publish of a selection does not
+   * pass the review gate of the publish event, which sees a temporary
+   * workspace, so this is the gate for it.
+   *
+   * @return \Drupal\Core\Access\AccessResultInterface
+   *   Neutral when allowed; forbidden, with a reason, otherwise.
+   *
+   * @see \Drupal\canvas_workflows\EventSubscriber\WorkspaceReviewPublishSubscriber::onPrePublish()
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   */
+  public function publishSelectionAccess(WorkspaceInterface $workspace): AccessResultInterface {
+    $result = AccessResult::neutral()->addCacheableDependency($workspace);
+    if (!self::requiresReview($workspace)) {
+      return $result;
+    }
+    $workflow = $this->getWorkflow($workspace);
+    if ($workflow === NULL) {
+      return AccessResult::forbidden(\sprintf('The review workflow of the "%s" workspace no longer exists.', (string) $workspace->label()))->addCacheableDependency($workspace);
+    }
+    $type = $this->getWorkflowType($workspace);
+    if ($type?->allowsPartialPublish() !== TRUE) {
+      return AccessResult::forbidden(\sprintf('The "%s" review workflow publishes the "%s" workspace as a whole, not a selection of its changes.', (string) $workflow->label(), (string) $workspace->label()))
+        ->addCacheableDependency($workspace)
+        ->addCacheableDependency($workflow);
+    }
+    if (!$this->isApproved($workspace)) {
+      return AccessResult::forbidden(\sprintf('The "%s" workspace must be approved before a selection of its changes can be published.', (string) $workspace->label()))
+        ->addCacheableDependency($workspace)
+        ->addCacheableDependency($workflow);
+    }
+    return $result->addCacheableDependency($workflow);
   }
 
   /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\canvas_workflows\Plugin\WorkflowType;
 
+use Drupal\canvas_workflows\Form\WorkspaceReviewConfigureForm;
 use Drupal\canvas_workflows\Form\WorkspaceReviewStateForm;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
@@ -19,8 +20,9 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
  * The workflow type driving the Canvas workspace review process.
  *
  * States carry an "approved for publishing" flag and one is the initial state
- * staged writes demote to. Canvas ships a draft → in review → approved
- * default.
+ * staged writes demote to. A workflow can allow an approved workspace to
+ * publish a selection of its changes. Canvas ships a draft → in review →
+ * approved default that does not.
  *
  * @see \Drupal\canvas_workflows\WorkspaceReview
  */
@@ -28,6 +30,7 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
   id: 'canvas_workspace_review',
   label: new TranslatableMarkup('Canvas workspace review'),
   forms: [
+    'configure' => WorkspaceReviewConfigureForm::class,
     'state' => WorkspaceReviewStateForm::class,
   ],
 )]
@@ -73,7 +76,17 @@ final class WorkspaceReviewWorkflowType extends WorkflowTypeBase implements Cont
     return parent::defaultConfiguration() + [
       'states' => [],
       'initial_state' => 'draft',
+      'allow_partial_publish' => FALSE,
     ];
+  }
+
+  /**
+   * Whether an approved workspace may publish a selection of its changes.
+   *
+   * @see \Drupal\canvas_workflows\WorkspaceReview::publishSelectionAccess()
+   */
+  public function allowsPartialPublish(): bool {
+    return !empty($this->configuration['allow_partial_publish']);
   }
 
   /**

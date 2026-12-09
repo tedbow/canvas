@@ -38,6 +38,10 @@ vi.mock('@/app/hooks', () => ({
   useAppDispatch: () => mocks.dispatch,
 }));
 
+vi.mock('@/components/workspaces/useCanPublishSelection', () => ({
+  useCanPublishSelection: () => true,
+}));
+
 vi.mock('@/components/review/usePublishPendingChanges', () => ({
   usePublishPendingChanges: () => [
     mocks.publishPendingChanges,

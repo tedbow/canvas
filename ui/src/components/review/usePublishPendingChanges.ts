@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 
 import { useAppDispatch } from '@/app/hooks';
-import { isWorkspaceWorkflowsEnabled } from '@/components/workspaces/utils';
+import { useCanPublishSelection } from '@/components/workspaces/useCanPublishSelection';
 import { setUpdatePreview } from '@/features/layout/layoutModelSlice';
 import { setInitialPageData } from '@/features/pageData/pageDataSlice';
 import { brandKitApi } from '@/services/brandKit';
@@ -45,10 +45,11 @@ export const usePublishPendingChanges = ({
   const dispatch = useAppDispatch();
   const [publishAllChanges, publishState] =
     usePublishAllPendingChangesMutation();
+  const selectionAllowed = useCanPublishSelection();
 
   // Publishes the given changes and leaves the others pending in the
-  // workspace. With `wholeWorkspace`, or when the workflows module reviews
-  // workspaces as a whole, the request publishes the whole workspace and the
+  // workspace. With `wholeWorkspace`, or when the workspace is reviewed and
+  // published as a whole, the request publishes the whole workspace and the
   // given changes only scope the cache cleanup.
   const publishPendingChanges = useCallback(
     async (
@@ -74,7 +75,7 @@ export const usePublishPendingChanges = ({
 
       try {
         await (
-          wholeWorkspace || isWorkspaceWorkflowsEnabled()
+          wholeWorkspace || !selectionAllowed
             ? publishAllChanges()
             : publishAllChanges(Object.keys(changesToPublish))
         ).unwrap();
@@ -183,6 +184,7 @@ export const usePublishPendingChanges = ({
       dispatch,
       entityFormFields,
       publishAllChanges,
+      selectionAllowed,
     ],
   );
 

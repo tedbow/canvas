@@ -26,3 +26,7 @@ workflow.type_settings.canvas_workspace_review:
       type: string
       label: 'Initial state'
       nullable: true
+    allow_partial_publish:
+      type: boolean
+      label: 'Allow publishing a selection of the changes of an approved workspace'
+      requiredKey: false

@@ -64,9 +64,21 @@ neither `wse` nor `workspace_config`; it uses the core move API.
 6. **Access.** Publish access is checked on the source workspace. The
    temporary workspace is published without an access check.
 7. **Canvas only.** The core Workspaces UI, Drush and cron publish whole
-   workspaces. With the `canvas_workflows` sub-module installed, a `selection`
-   is refused (HTTP 400) and the UI offers no checkboxes: review and
-   scheduling apply to the workspace.
+   workspaces.
+8. **A module can refuse the selection for a workspace.** A publish gate on
+   the publish event sees the temporary workspace, not the source workspace.
+   `hook_canvas_workspace_publish_selection_access()` lets a module that
+   gates a workspace as a whole forbid the selection. The publisher asks it
+   before the move (HTTP 409 with the reason), and the workspace API reports
+   the answer as `access.publishSelection`, which decides whether the UI
+   offers checkboxes.
+9. **Review workflows.** `canvas_workflows` implements the hook:
+   - A workspace without a review workflow allows a selection.
+   - A workspace with a review workflow allows it only when the workflow has
+     "Allow publishing a selection of changes" set (off by default) and the
+     workspace is in an approved state. The approval covers every change, so
+     the remaining changes stay approved and a schedule stays in place. A
+     later edit demotes the workspace as before.
 
 ## Consequences
 
@@ -80,5 +92,8 @@ neither `wse` nor `workspace_config`; it uses the core move API.
    listed keys and what travels with them.
 4. The source and the temporary workspace must be top-level without children,
    a requirement of core's move API. Canvas-managed workspaces already are.
-5. A selective publish with `canvas_workflows` needs a decision on what a
-   review of part of a workspace means.
+5. A module with a pre-publish gate on a workspace must implement
+   `hook_canvas_workspace_publish_selection_access()`, or a selection passes
+   its gate unseen.
+6. `WorkspaceAutoSave::moveDrafts()` moves pending changes between two
+   workspaces. A "move to another workspace" feature can build on it.

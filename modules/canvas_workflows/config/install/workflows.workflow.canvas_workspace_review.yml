@@ -41,3 +41,4 @@ type_settings:
       to: draft
       weight: 2
   initial_state: draft
+  allow_partial_publish: false

@@ -170,6 +170,37 @@ function hook_canvas_workspace_staged_write(\Drupal\workspaces\WorkspaceInterfac
 }
 
 /**
+ * Controls whether a selection of a workspace's changes may be published.
+ *
+ * Canvas can publish a selection of the pending changes of a workspace, not
+ * only the whole workspace. It moves the selection to a temporary workspace
+ * and publishes that one, so publish event subscribers see the temporary
+ * workspace, not the one the selection was in. A module that gates a
+ * workspace as a whole, such as a review process, forbids the selection here.
+ *
+ * Invoked only when the account may publish the workspace. The Canvas UI
+ * offers the selection when no implementation forbids it.
+ *
+ * @param \Drupal\workspaces\WorkspaceInterface $workspace
+ *   The workspace that holds the pending changes.
+ * @param \Drupal\Core\Session\AccountInterface $account
+ *   The account that would publish.
+ *
+ * @return \Drupal\Core\Access\AccessResultInterface
+ *   Forbidden, with a reason to show the user, to refuse the selection. Any
+ *   other result does not change the outcome.
+ *
+ * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelectionAccess()
+ * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+ */
+function hook_canvas_workspace_publish_selection_access(\Drupal\workspaces\WorkspaceInterface $workspace, \Drupal\Core\Session\AccountInterface $account): \Drupal\Core\Access\AccessResultInterface {
+  return \Drupal\Core\Access\AccessResult::forbiddenIf(
+    $workspace->hasField('my_module_reviewed') && !$workspace->get('my_module_reviewed')->value,
+    'The workspace must be reviewed and published as a whole.',
+  );
+}
+
+/**
  * Alters the client-side representation of a workspace.
  *
  * Every workspace API response returns it; see the `Workspace` schema in

@@ -119,7 +119,9 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
       'isDefault' => $id === AutoSaveWorkspace::ID,
       'isActive' => $is_active,
       'pendingChangesCount' => $pending,
-      'access' => ['delete' => $can_delete, 'publish' => $can_publish],
+      // Without a module that reviews workspaces as a whole, a user who may
+      // publish a workspace may publish a selection of its changes.
+      'access' => ['delete' => $can_delete, 'publish' => $can_publish, 'publishSelection' => $can_publish],
     ];
   }
 
@@ -169,8 +171,8 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
     $data = self::decodeResponse($this->request($this->jsonRequest('GET', self::listUrl(), with_csrf_token: FALSE)));
     \usort($data['data'], static fn (array $a, array $b): int => \strcmp($a['id'], $b['id']));
     self::assertSame([
-      ['delete' => TRUE, 'publish' => TRUE],
-      ['delete' => FALSE, 'publish' => TRUE],
+      ['delete' => TRUE, 'publish' => TRUE, 'publishSelection' => TRUE],
+      ['delete' => FALSE, 'publish' => TRUE, 'publishSelection' => TRUE],
     ], \array_column($data['data'], 'access'));
 
     // Only workspaces the user may view are listed. Main is owned by uid 1.
@@ -180,7 +182,7 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
     $response = $this->request($this->jsonRequest('GET', self::listUrl(), with_csrf_token: FALSE));
     $data = self::decodeResponse($response);
     self::assertSame([AutoSaveWorkspace::ID, 'mine'], \array_column($data['data'], 'id'));
-    self::assertSame(['delete' => FALSE, 'publish' => FALSE], $data['data'][1]['access']);
+    self::assertSame(['delete' => FALSE, 'publish' => FALSE, 'publishSelection' => FALSE], $data['data'][1]['access']);
     self::assertFalse($data['canCreate']);
     $this->setCurrentUser($this->editor);
 

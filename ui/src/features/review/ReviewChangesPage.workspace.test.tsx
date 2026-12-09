@@ -53,6 +53,10 @@ vi.mock('@/services/pendingChangesApi', () => ({
   ],
 }));
 
+vi.mock('@/components/workspaces/useCanPublishSelection', () => ({
+  useCanPublishSelection: () => true,
+}));
+
 vi.mock('@/services/workspacesApi', () => ({
   workspacesApi: {
     util: {

@@ -210,8 +210,9 @@ final class ApiAutoSaveController extends ApiControllerBase {
    *   selected config entity with its staged translations.
    * - A selected code component needs the pending global asset library and
    *   brand kit changes selected too: a 424 names the one that is missing.
-   * - An empty selection, a key without a reviewed hash, and a site with the
-   *   Canvas Workflows module are a 400.
+   * - An empty selection and a key without a reviewed hash are a 400.
+   * - A module can refuse the selection for a workspace it gates as a whole,
+   *   such as one under review: a 409 with the reason.
    * Core publishes a workspace whole, so only this API can publish a
    * selection.
    *
@@ -227,7 +228,7 @@ final class ApiAutoSaveController extends ApiControllerBase {
     if (!\is_array($body['pendingChanges'] ?? NULL)) {
       throw new BadRequestHttpException('Missing pendingChanges');
     }
-    $selection = $this->getSelection($body);
+    $selection = self::getSelection($body);
     $active_id = $this->workspaceAutoSave->getStagingWorkspaceId();
     $workspace_id = $body['workspace'];
     /** @var \Drupal\workspaces\WorkspaceInterface|null $workspace */
@@ -322,7 +323,7 @@ final class ApiAutoSaveController extends ApiControllerBase {
    *
    * @throws \Symfony\Component\HttpKernel\Exception\BadRequestHttpException
    */
-  private function getSelection(array $body): ?array {
+  private static function getSelection(array $body): ?array {
     if (!\array_key_exists('selection', $body)) {
       return NULL;
     }
@@ -335,10 +336,6 @@ final class ApiAutoSaveController extends ApiControllerBase {
       if (!\is_scalar($body['pendingChanges'][$key] ?? NULL)) {
         throw new BadRequestHttpException(\sprintf('The selected pending change "%s" is not in pendingChanges.', $key));
       }
-    }
-    // @todo Support a selection when a workspace is reviewed and published as a whole by Canvas Workflows.
-    if ($this->moduleHandler->moduleExists('canvas_workflows')) {
-      throw new BadRequestHttpException('A selection of pending changes cannot be published when the Canvas Workflows module is installed.');
     }
     return $selection;
   }

@@ -125,6 +125,19 @@ final class CanvasWorkflowsHooks {
   }
 
   /**
+   * Implements hook_canvas_workspace_publish_selection_access().
+   *
+   * @see \Drupal\canvas_workflows\WorkspaceReview::publishSelectionAccess()
+   */
+  #[Hook('canvas_workspace_publish_selection_access')]
+  public function workspacePublishSelectionAccess(WorkspaceInterface $workspace): AccessResultInterface {
+    // The base fields are missing mid-install.
+    return $workspace->hasField('canvas_review_workflow')
+      ? $this->workspaceReview->publishSelectionAccess($workspace)
+      : AccessResult::neutral();
+  }
+
+  /**
    * Implements hook_canvas_workspace_staged_write().
    *
    * Any Canvas staged write or discard demotes the workspace: an approval

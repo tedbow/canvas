@@ -65,6 +65,8 @@ const baseWorkspace: Workspace = {
   access: {
     delete: true,
     publish: true,
+    // The server decides: these workspaces are reviewed as a whole.
+    publishSelection: false,
   },
 };
 
@@ -132,6 +134,7 @@ describe('PublishReview workspace states', () => {
     const user = userEvent.setup();
     const { props } = renderReview({
       ...inReviewWorkspace,
+      access: { ...inReviewWorkspace.access, publishSelection: true },
       scheduledPublishError: 'Publishing failed because of a conflict.',
     });
     await openReview(user);
@@ -188,6 +191,36 @@ describe('PublishReview workspace states', () => {
     expect(
       screen.queryByLabelText('Select change Page 1'),
     ).not.toBeInTheDocument();
+  });
+
+  it('publishes a selection where the server allows it, beside the workflow options', async () => {
+    const user = userEvent.setup();
+    // A workspace without a review workflow, or an approved one whose
+    // workflow allows a selection.
+    const { props } = renderReview({
+      ...baseWorkspace,
+      access: { ...baseWorkspace.access, publishSelection: true },
+    });
+    await openReview(user);
+
+    await user.click(screen.getByLabelText('Select change Page 1'));
+    await user.click(
+      screen.getByRole('button', { name: 'Publish 1 selected' }),
+    );
+    expect(props.onPublishClick).toHaveBeenLastCalledWith([
+      expect.objectContaining({ pointer: 'canvas_page:1:en' }),
+    ]);
+
+    await user.click(
+      screen.getByRole('button', { name: 'More publish options' }),
+    );
+    expect(
+      await screen.findByRole('menuitem', { name: 'Schedule publish' }),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('menuitem', { name: 'Publish all changes' }),
+    );
+    expect(props.onPublishClick).toHaveBeenLastCalledWith();
   });
 
   it('publishes the whole workspace from the publish button', async () => {

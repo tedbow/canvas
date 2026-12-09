@@ -21,6 +21,10 @@ export interface WorkspaceReviewWorkflow {
 export interface WorkspaceAccess {
   delete: boolean;
   publish: boolean;
+  // Whether a selection of the pending changes may be published, not only
+  // the whole workspace. False for a workspace that is reviewed as a whole.
+  // @see canPublishSelection()
+  publishSelection?: boolean;
 }
 
 export interface Workspace {

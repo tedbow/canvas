@@ -114,7 +114,10 @@ viewable), `WorkspaceAutoSave::moveDrafts()` moves the selected drafts into it
 rows, draft markers and stored violations), core publishes it through the same
 gates, and the temporary workspace is deleted. The gates then apply to the
 selection only. A failure rolls everything back and the source workspace keeps
-every draft. Not available with the `canvas_workflows` sub-module.
+every draft. A module can refuse the selection for a workspace it gates as a
+whole (`hook_canvas_workspace_publish_selection_access()`): `canvas_workflows`
+allows it for a workspace without a review workflow, and for an approved one
+whose workflow allows a selection.
 
 Discard clears staging per translation group, and dependent staged
 entities such as URL aliases follow their host through both.

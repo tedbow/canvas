@@ -375,8 +375,19 @@ describe('UnpublishedChanges', () => {
     expect(mocks.publishAllChanges).toHaveBeenLastCalledWith();
   });
 
-  it('publishes the whole workspace when the workflows module reviews it', async () => {
+  it('publishes the whole workspace when it is reviewed as a whole', async () => {
     mocks.publishUnwrap.mockResolvedValue({ message: 'ok' });
+    mocks.workspacesData = {
+      data: [
+        {
+          id: 'campaign',
+          label: 'Campaign',
+          isActive: true,
+          access: { delete: true, publish: true, publishSelection: false },
+        },
+      ],
+      activeWorkspaceId: 'campaign',
+    };
     render(<UnpublishedChanges />);
 
     await act(async () => {

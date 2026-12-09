@@ -6,13 +6,18 @@ namespace Drupal\canvas\Workspace;
 
 use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
+use Drupal\Core\Access\AccessResult;
+use Drupal\Core\Access\AccessResultInterface;
+use Drupal\Core\Access\AccessResultReasonInterface;
 use Drupal\Core\Cache\MemoryCache\MemoryCacheInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\workspaces\WorkspaceAccessException;
 use Drupal\workspaces\WorkspaceInterface;
 use Drupal\workspaces\WorkspaceManagerInterface;
+use Drupal\workspaces\WorkspacePublishException;
 use Drupal\workspaces\WorkspaceTrackerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -55,6 +60,7 @@ final class CanvasWorkspacePublisher {
     private readonly ?WorkspaceTrackerInterface $workspaceTracker,
     #[Autowire(service: 'entity.memory_cache')]
     private readonly MemoryCacheInterface $entityMemoryCache,
+    private readonly ModuleHandlerInterface $moduleHandler,
   ) {}
 
   /**
@@ -107,7 +113,10 @@ final class CanvasWorkspacePublisher {
    * failure rolls everything back, the move included.
    *
    * Access is checked as in ::publish(), on the workspace the selection is
-   * in. No user has access to the temporary workspace.
+   * in. No user has access to the temporary workspace. Publish subscribers
+   * that gate a publish see the temporary workspace, not the one the
+   * selection is in, so a module that gates a workspace as a whole refuses
+   * the selection through ::publishSelectionAccess().
    *
    * @param string $workspace_id
    *   The workspace that holds the pending changes.
@@ -127,16 +136,23 @@ final class CanvasWorkspacePublisher {
    *   When a selected item fails validation. Its violations name the item by
    *   the auto-save key it has in the temporary workspace.
    * @throws \Drupal\workspaces\WorkspacePublishException
-   *   When core or a pre-publish subscriber refuses the publish.
+   *   When a module refuses the publish of a selection of this workspace, or
+   *   core or a pre-publish subscriber refuses the publish.
    * @throws \Exception
    *   Anything thrown by the entity saves and hooks publishing runs.
    *
+   * @see ::publishSelectionAccess()
    * @see \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider
    * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
    * @see ::toSourceAutoSaveKey()
    */
   public function publishSelected(string $workspace_id, array $auto_save_keys): int {
     $workspace = $this->loadPublishableWorkspace($workspace_id);
+    $selection_access = $this->publishSelectionAccess($workspace);
+    if (!$selection_access->isAllowed()) {
+      $reason = $selection_access instanceof AccessResultReasonInterface ? $selection_access->getReason() : '';
+      throw new WorkspacePublishException($reason !== '' ? $reason : \sprintf('A selection of the pending changes of the "%s" workspace cannot be published.', (string) $workspace->label()));
+    }
     $storage = $this->entityTypeManager->getStorage('workspace');
     $temporary_id = CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . \bin2hex(\random_bytes(8));
     try {
@@ -163,6 +179,38 @@ final class CanvasWorkspacePublisher {
       $this->workspaceTracker?->deleteTrackedEntities($temporary_id);
       throw $e;
     }
+  }
+
+  /**
+   * Whether a selection of a workspace's pending changes may be published.
+   *
+   * Allowed when the current user may publish the workspace and no module
+   * forbids it. A module forbids it for a workspace it gates as a whole, such
+   * as one under review.
+   *
+   * @param \Drupal\workspaces\WorkspaceInterface $workspace
+   *   The workspace that holds the pending changes.
+   *
+   * @return \Drupal\Core\Access\AccessResultInterface
+   *   The access result. A forbidden result of a module carries its reason.
+   *
+   * @see hook_canvas_workspace_publish_selection_access()
+   */
+  public function publishSelectionAccess(WorkspaceInterface $workspace): AccessResultInterface {
+    $access = $workspace->access('publish', $this->currentUser, TRUE);
+    if (!$access->isAllowed()) {
+      return $access;
+    }
+    $module_accesses = $this->moduleHandler->invokeAll('canvas_workspace_publish_selection_access', [
+      $workspace,
+      $this->currentUser,
+    ]);
+    foreach ($module_accesses as $module_access) {
+      if ($module_access instanceof AccessResultInterface && $module_access->isForbidden()) {
+        return $module_access;
+      }
+    }
+    return AccessResult::allowed()->addCacheableDependency($access)->setCacheMaxAge(0);
   }
 
   /**

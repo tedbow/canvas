@@ -30,6 +30,7 @@ import PermissionCheck from '@/components/PermissionCheck';
 import ReviewErrors from '@/components/review/ReviewErrors';
 import { getReviewGroupKey } from '@/components/review/utils';
 import {
+  canPublishSelection,
   formatScheduledDate,
   isWorkspaceWorkflowsEnabled,
 } from '@/components/workspaces/utils';
@@ -138,8 +139,9 @@ const PublishReview: React.FC<PublishReviewProps> = ({
   // resolved first. A selection cannot hold a conflicted change.
   const hasUnresolvedConflicts = conflictUxEnabled && conflictCount > 0;
 
-  // A workspace under review is reviewed and published as a whole.
-  const selectionEnabled = !workflowsEnabled;
+  // A workspace under review is reviewed and published as a whole, unless
+  // its workflow allows a selection and it is approved.
+  const selectionEnabled = canPublishSelection(workspace);
   const [selectedChanges, setSelectedChanges] = useState<UnpublishedChange[]>(
     [],
   );
@@ -475,11 +477,16 @@ const PublishReview: React.FC<PublishReviewProps> = ({
       );
     }
 
-    // Without the workflows module, the changes are selectable: the primary
-    // action publishes the selection, and the menu publishes the workspace.
+    // The changes are selectable: the primary action publishes the selection,
+    // and the menu publishes the workspace, plus schedule/review options when
+    // the workflows module is enabled. Non-publishing users see only review
+    // actions.
     if (selectionEnabled) {
       return (
-        <PermissionCheck hasPermission="publishChanges">
+        <PermissionCheck
+          hasPermission="publishChanges"
+          denied={renderTransitionButtons(availableTransitions, isBusy)}
+        >
           <Button
             className={clsx({
               [styles.buttonBlue]: isPublishing || hasPublished,
@@ -517,6 +524,23 @@ const PublishReview: React.FC<PublishReviewProps> = ({
               >
                 Publish all changes
               </DropdownMenu.Item>
+              {workspace && workflowsEnabled && (
+                <>
+                  <DropdownMenu.Item
+                    onSelect={() => setScheduleDialogOpen(true)}
+                  >
+                    Schedule publish
+                  </DropdownMenu.Item>
+                  {availableTransitions.map((transition) => (
+                    <DropdownMenu.Item
+                      key={transition.id}
+                      onSelect={() => onTransitionStatus?.(transition.id)}
+                    >
+                      {transition.label}
+                    </DropdownMenu.Item>
+                  ))}
+                </>
+              )}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
         </PermissionCheck>

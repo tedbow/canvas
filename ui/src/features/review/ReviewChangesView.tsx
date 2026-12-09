@@ -14,7 +14,7 @@ import {
   Text,
 } from '@radix-ui/themes';
 
-import { isWorkspaceWorkflowsEnabled } from '@/components/workspaces/utils';
+import { useCanPublishSelection } from '@/components/workspaces/useCanPublishSelection';
 
 import type { ReactNode } from 'react';
 import type { PageVersionSelection } from '@/features/versionComparison/PageVersionComparisonView';
@@ -23,12 +23,10 @@ import styles from '@/features/versionComparison/VersionComparisonPage.module.cs
 
 const REVIEW_COMPLETE_LABEL = 'All changes reviewed';
 
-// Publishing sends the changes kept for publishing. A workspace the workflows
-// module reviews is published as a whole.
-const getPublishLabel = (): string =>
-  isWorkspaceWorkflowsEnabled()
-    ? 'Publish all changes'
-    : 'Publish selected changes';
+// Publishing sends the changes kept for publishing. A workspace that is
+// reviewed as a whole is published as a whole.
+const getPublishLabel = (selectionAllowed: boolean): string =>
+  selectionAllowed ? 'Publish selected changes' : 'Publish all changes';
 
 export interface ReviewChangesViewProps {
   label: string;
@@ -192,8 +190,11 @@ const ReviewFooter = ({
   onNext: () => void;
   onApplyVersionSelection: () => void;
 }) => {
+  const selectionAllowed = useCanPublishSelection();
   const actionText =
-    selectedVersion === 'published' ? 'Discard changes' : getPublishLabel();
+    selectedVersion === 'published'
+      ? 'Discard changes'
+      : getPublishLabel(selectionAllowed);
   const isActionDisabled =
     isApplyingSelection ||
     !selectedVersion ||
@@ -212,9 +213,7 @@ const ReviewFooter = ({
               checked={isSelectedForPublishing}
               onCheckedChange={onSelectedForPublishingChange}
             />
-            {isWorkspaceWorkflowsEnabled()
-              ? 'Keep new version'
-              : 'Selected for publishing'}
+            {selectionAllowed ? 'Selected for publishing' : 'Keep new version'}
           </Flex>
         </Text>
       </Flex>
@@ -268,51 +267,54 @@ export const ReviewCompleteState = ({
   canPrevious?: boolean;
   onNavigateToCanvas?: () => void;
   onNavigateToReview?: () => void;
-}) => (
-  <div className={styles.page} data-testid="review-complete-state">
-    <ReviewHeader
-      label={REVIEW_COMPLETE_LABEL}
-      onClose={onClose}
-      onNavigateToCanvas={onNavigateToCanvas}
-      onNavigateToReview={onNavigateToReview}
-    />
-    <Flex
-      direction="column"
-      align="center"
-      justify="center"
-      className={styles.emptyState}
-      gap="3"
-    >
-      <CheckCircledIcon className={styles.emptyIcon} />
-      <Text size="4" weight="medium">
-        {REVIEW_COMPLETE_LABEL}
-      </Text>
-      <Text size="2">
-        You've reviewed all selected changes. You're now ready to publish.
-      </Text>
-      <Flex align="center" gap="3">
-        {onPrevious && (
+}) => {
+  const selectionAllowed = useCanPublishSelection();
+  return (
+    <div className={styles.page} data-testid="review-complete-state">
+      <ReviewHeader
+        label={REVIEW_COMPLETE_LABEL}
+        onClose={onClose}
+        onNavigateToCanvas={onNavigateToCanvas}
+        onNavigateToReview={onNavigateToReview}
+      />
+      <Flex
+        direction="column"
+        align="center"
+        justify="center"
+        className={styles.emptyState}
+        gap="3"
+      >
+        <CheckCircledIcon className={styles.emptyIcon} />
+        <Text size="4" weight="medium">
+          {REVIEW_COMPLETE_LABEL}
+        </Text>
+        <Text size="2">
+          You've reviewed all selected changes. You're now ready to publish.
+        </Text>
+        <Flex align="center" gap="3">
+          {onPrevious && (
+            <Button
+              variant="ghost"
+              color="gray"
+              onClick={onPrevious}
+              disabled={!canPrevious || isPublishing}
+            >
+              <ArrowLeftIcon />
+              Previous
+            </Button>
+          )}
           <Button
-            variant="ghost"
-            color="gray"
-            onClick={onPrevious}
-            disabled={!canPrevious || isPublishing}
+            onClick={onPublish}
+            disabled={isPublishing || selectedCount === 0}
           >
-            <ArrowLeftIcon />
-            Previous
+            {getPublishLabel(selectionAllowed)}
+            <Spinner loading={isPublishing} />
           </Button>
-        )}
-        <Button
-          onClick={onPublish}
-          disabled={isPublishing || selectedCount === 0}
-        >
-          {getPublishLabel()}
-          <Spinner loading={isPublishing} />
-        </Button>
-        <Button variant="outline" onClick={onClose}>
-          Close
-        </Button>
+          <Button variant="outline" onClick={onClose}>
+            Close
+          </Button>
+        </Flex>
       </Flex>
-    </Flex>
-  </div>
-);
+    </div>
+  );
+};

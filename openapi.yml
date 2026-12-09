@@ -366,7 +366,7 @@ paths:
                     examples:
                       - No items to publish
         '400':
-          description: The body lacks `workspace` or `pendingChanges`. Or `selection` is empty, names a key that is not in `pendingChanges`, or is sent to a site with the Canvas Workflows module.
+          description: The body lacks `workspace` or `pendingChanges`. Or `selection` is empty or names a key that is not in `pendingChanges`.
           $ref: '#/components/responses/ClientErrorResponse'
         '403':
           description: The user lacks publish access to the workspace. Main requires the "publish auto-saves" or "administer workspaces" permission; a named workspace requires "administer workspaces".
@@ -6887,12 +6887,16 @@ components:
           required:
             - delete
             - publish
+            - publishSelection
           additionalProperties: false
           properties:
             delete:
               type: boolean
             publish:
               type: boolean
+            publishSelection:
+              type: boolean
+              description: Whether the current user may publish a selection of the pending changes, not only the whole workspace. False for a workspace that is reviewed as a whole, which with the canvas_workflows module is one whose review workflow does not allow it or that is not approved.
   # @see https://spec.openapis.org/oas/v3.1.0.html#response-object
   responses:
     ContentEntityResponse:
