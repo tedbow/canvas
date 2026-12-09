@@ -277,9 +277,15 @@ export function CanvasNavigationMixin<TBase extends Constructor<CanvasBase>>(
       for (const title of expectedTitles) {
         await expect(review.getByText(title, { exact: true })).toBeVisible();
       }
-      // The workspace publishes as a whole; the click waits for the button to
+      // The primary button publishes the selected changes; the menu beside it
+      // publishes the whole workspace. The click waits for the menu button to
       // be enabled, which it is not while the pending changes list refreshes.
-      await review.getByRole('button', { name: 'Publish now' }).click();
+      await review
+        .getByRole('button', { name: 'More publish options' })
+        .click();
+      await this.page
+        .getByRole('menuitem', { name: 'Publish all changes' })
+        .click();
       await expect(review.getByText('All changes published!')).toBeVisible({
         timeout: 10_000,
       });

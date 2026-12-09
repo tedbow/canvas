@@ -62,8 +62,9 @@ test.describe('AI Features', () => {
     await page.getByTestId('canvas-publish-review').click();
     // The new component, the global CSS it adds, and the page created above:
     // a page created in a workspace is a pending change until publish.
-    await expect(page.getByText('3 unpublished changes')).toBeVisible();
-    await page.getByRole('button', { name: 'Publish now' }).click();
+    await expect(page.getByText('0 of 3 changes selected')).toBeVisible();
+    await page.getByRole('button', { name: 'More publish options' }).click();
+    await page.getByRole('menuitem', { name: 'Publish all changes' }).click();
     await expect(page.getByText('All changes published!')).toBeVisible();
     await page.getByRole('button', { name: 'Add to components' }).click();
     await page.getByRole('button', { name: 'Add' }).click();

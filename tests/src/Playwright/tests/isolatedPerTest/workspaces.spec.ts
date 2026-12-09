@@ -90,13 +90,15 @@ test.describe('Workspaces', () => {
       })
       .toEqual({ canvas_default: 0, campaign: 1 });
 
-    // Publishing a named workspace keeps it, and the editor stays on it.
+    // Publishing the selected change of a named workspace keeps the
+    // workspace, and the editor stays on it.
     await page.getByRole('button', { name: 'Review 1 change' }).click();
     const review = page.getByTestId('canvas-publish-reviews-content');
     await expect(
       review.getByText('Campaign title', { exact: true }),
     ).toBeVisible();
-    await review.getByRole('button', { name: 'Publish now' }).click();
+    await review.getByLabel('Select change Campaign title').click();
+    await review.getByRole('button', { name: 'Publish 1 selected' }).click();
     await expect(
       page.getByRole('button', { name: 'No changes' }),
     ).toBeVisible();
@@ -151,7 +153,8 @@ test.describe('Workspaces', () => {
           '/canvas/api/v0/auto-saves/publish',
         ),
     );
-    await review.getByRole('button', { name: 'Publish now' }).click();
+    await review.getByRole('button', { name: 'More publish options' }).click();
+    await page.getByRole('menuitem', { name: 'Publish all changes' }).click();
     const response = await publishResponse;
     expect(response.status()).toBe(409);
     expect((await response.json()).errors[0]).toMatchObject({
@@ -403,7 +406,9 @@ test.describe('Workspaces', () => {
       await expect(page).toHaveURL(/\/canvas\/review$/);
 
       // The published workspace is kept and stays active, so no reload.
-      await page.getByRole('button', { name: 'Publish all changes' }).click();
+      await page
+        .getByRole('button', { name: 'Publish selected changes' })
+        .click();
       await expect
         .poll(
           async () =>
@@ -446,7 +451,10 @@ test.describe('Workspaces', () => {
       review.getByText('Drafted page', { exact: true }),
     ).toBeVisible();
     await expect(
-      review.getByRole('button', { name: 'Publish now' }),
+      review.getByRole('button', { name: 'More publish options' }),
+    ).toBeHidden();
+    await expect(
+      review.getByRole('button', { name: 'No items selected' }),
     ).toBeHidden();
   });
 });

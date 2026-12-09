@@ -83,7 +83,7 @@ const keepOldVersion = async (page: Page, entityId: number) => {
   );
   await page.getByRole('button', { name: 'Select Old version' }).click();
   await expect(
-    page.getByRole('switch', { name: /Keep new version/ }),
+    page.getByRole('switch', { name: /Selected for publishing/ }),
   ).toHaveAttribute('aria-checked', 'false');
   await page.getByRole('button', { name: 'Discard changes' }).click();
   await discardRequestPromise;
@@ -142,10 +142,10 @@ test.describe('Review selected changes', () => {
       await expect(page.getByText('Old version').first()).toBeVisible();
       await expect(page.getByText('New version').first()).toBeVisible();
       await expect(
-        page.getByRole('switch', { name: /Keep new version/ }),
+        page.getByRole('switch', { name: /Selected for publishing/ }),
       ).toHaveAttribute('aria-checked', 'true');
       await expect(
-        page.getByRole('button', { name: 'Publish all changes' }),
+        page.getByRole('button', { name: 'Publish selected changes' }),
       ).toBeEnabled();
       await expect(
         page
@@ -185,9 +185,8 @@ test.describe('Review selected changes', () => {
     await page.getByRole('button', { name: 'Next' }).click();
     await expect(page).toHaveURL(/\/canvas\/review$/);
 
-    // Publishing covers the whole workspace: the request selects nothing, it
-    // names the workspace and the reviewed pending changes for the server to
-    // confirm.
+    // The request names the workspace and the reviewed pending changes for
+    // the server to confirm, and selects the reviewed page for publishing.
     const publishRequestPromise = page.waitForRequest(
       (request) =>
         request.method() === 'POST' &&
@@ -200,7 +199,9 @@ test.describe('Review selected changes', () => {
         response.url().includes('/canvas/api/v0/auto-saves/publish') &&
         response.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Publish all changes' }).click();
+    await page
+      .getByRole('button', { name: 'Publish selected changes' })
+      .click();
 
     const publishRequest = await publishRequestPromise;
     expect(publishRequest.postDataJSON()).toEqual({
@@ -209,12 +210,53 @@ test.describe('Review selected changes', () => {
         [pendingPointer('canvas_page', pageToPublish.entity_id)]:
           expect.any(String),
       },
+      selection: [pendingPointer('canvas_page', pageToPublish.entity_id)],
     });
     expect((await publishResponsePromise).ok()).toBe(true);
     await expect(page).toHaveURL(/\/canvas\/editor/);
     const pendingAfterPublish = await getPendingChanges(page);
     // An empty list encodes as `[]`.
     expect(Object.keys(pendingAfterPublish.data ?? {})).toHaveLength(0);
+  });
+
+  test('publishes only the selected change', async ({
+    page,
+    drupal,
+    canvas,
+  }) => {
+    await drupal.login({ username: 'editor', password: 'editor' });
+    const selectedPage = await canvas.createCanvas({ title: 'Selected page' });
+    await waitForPendingChange(page, 'canvas_page', selectedPage.entity_id);
+    const keptPage = await canvas.createCanvas({ title: 'Kept page' });
+    await waitForPendingChange(page, 'canvas_page', keptPage.entity_id);
+
+    const review = await openPublishReview(page);
+    await expect(review.getByText('0 of 2 changes selected')).toBeVisible();
+    await review.getByLabel('Select change Selected page').click();
+    await expect(review.getByText('1 of 2 changes selected')).toBeVisible();
+    await review.getByRole('button', { name: 'Publish 1 selected' }).click();
+
+    // The other change stays pending in the workspace.
+    await expect(
+      page.getByRole('button', { name: 'Review 1 change' }),
+    ).toBeVisible();
+    const pending = await getPendingChanges(page);
+    expect(Object.keys(pending.data ?? {})).toEqual([
+      pendingPointer('canvas_page', keptPage.entity_id),
+    ]);
+
+    // The panel stays open and lists what is left. The whole workspace
+    // publishes from the menu.
+    await expect(review.getByText('0 of 1 changes selected')).toBeVisible();
+    await expect(review.getByText('Kept page', { exact: true })).toBeVisible();
+    await review.getByRole('button', { name: 'More publish options' }).click();
+    await page.getByRole('menuitem', { name: 'Publish all changes' }).click();
+    await expect(
+      page.getByRole('button', { name: 'No changes' }),
+    ).toBeVisible();
+    expect(
+      Object.keys((await getPendingChanges(page)).data ?? {}),
+    ).toHaveLength(0);
   });
 
   test('refuses to publish a draft moderation state', async ({
@@ -260,15 +302,16 @@ test.describe('Review selected changes', () => {
     await moderationState.selectOption('draft');
     await waitForPendingChange(page, 'node', 1);
 
-    // The workspace publishes as a whole, and core refuses to publish one
-    // holding an item in an unpublished moderation state.
+    // Core refuses to publish a workspace holding an item in an unpublished
+    // moderation state.
     const review = await openPublishReview(page);
-    await review.getByRole('button', { name: 'Publish now' }).click();
+    await review.getByRole('button', { name: 'More publish options' }).click();
+    await page.getByRole('menuitem', { name: 'Publish all changes' }).click();
     await expect(
       page.getByTestId('canvas-review-publish-errors'),
     ).toContainText('unpublished moderation state');
     // The draft is kept for the editor to resolve.
-    await expect(review.getByText('1 unpublished change')).toBeVisible();
+    await expect(review.getByText('0 of 1 changes selected')).toBeVisible();
   });
 });
 

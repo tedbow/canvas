@@ -93,7 +93,7 @@ test.describe('Canvas UI Permissions', () => {
     await expect(page.getByLabel('Sub-heading')).toHaveValue('New Heading');
     await page.getByText('Review 1 change').click();
     await expect(
-      page.getByRole('button', { name: 'Publish now' }),
+      page.getByRole('button', { name: 'More publish options' }),
     ).toBeAttached();
   });
 
@@ -203,7 +203,10 @@ test.describe('Canvas UI Permissions', () => {
     ).toBeVisible();
     // but the user should not be able to publish changes.
     await expect(
-      page.getByRole('button', { name: 'Publish now' }),
+      page.getByRole('button', { name: 'More publish options' }),
+    ).not.toBeAttached();
+    await expect(
+      page.getByRole('button', { name: 'No items selected' }),
     ).not.toBeAttached();
 
     // User without "administer components" should not be able to access the code editor.

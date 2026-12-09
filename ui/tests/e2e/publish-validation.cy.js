@@ -33,9 +33,10 @@ describe('Publish review functionality', () => {
       'include.text',
       'Forced exception for testing purposes.',
     );
-    cy.findByRole('button', { name: 'Publish now', timeout: 20000 }).should(
-      'exist',
-    );
+    cy.findByRole('button', {
+      name: 'More publish options',
+      timeout: 20000,
+    }).should('exist');
   });
 
   it('Has links to the corresponding entity in errors', () => {
@@ -188,7 +189,8 @@ describe('Publish review functionality', () => {
       });
 
       cy.findByText('Review 2 changes').click();
-      cy.findByRole('button', { name: 'Publish now' }).click();
+      cy.findByRole('button', { name: 'More publish options' }).click();
+      cy.findByRole('menuitem', { name: 'Publish all changes' }).click();
       cy.findByTestId('canvas-review-publish-errors').should('exist');
       cy.findByTestId('canvas-review-publish-errors').should(
         ($errorsContainer) => {
@@ -254,8 +256,9 @@ describe('Form validation ✅', { retries: { openMode: 0, runMode: 3 } }, () => 
       .as('publishReview')
       .should('exist');
     cy.get('@publishReview')
-      .findByRole('button', { name: 'Publish now' })
+      .findByRole('button', { name: 'More publish options' })
       .click();
+    cy.findByRole('menuitem', { name: 'Publish all changes' }).click();
     cy.get('@publishReview')
       .findByTestId('publish-error-detail')
       .findByText('There are no users matching "El Duderino".', {

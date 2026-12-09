@@ -334,8 +334,10 @@ describe('Navigation functionality', () => {
       cy.findByTestId('canvas-publish-reviews-content').within(() => {
         cy.findByText('Update homepage').should('exist');
         cy.findByText('Empty Page (Copy)').should('exist');
-        cy.findByRole('button', { name: 'Publish now' }).click();
+        cy.findByRole('button', { name: 'More publish options' }).click();
       });
+      // The menu is rendered outside the review panel.
+      cy.findByRole('menuitem', { name: 'Publish all changes' }).click();
       cy.wait('@publishChanges').its('response.statusCode').should('eq', 200);
       cy.log('Published homepage staged update');
 

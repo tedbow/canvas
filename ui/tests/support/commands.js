@@ -1379,10 +1379,12 @@ Cypress.Commands.add(
       });
       await Promise.all(matchers);
     });
-    // The workspace publishes as a whole.
+    // The primary button publishes the selected changes; the menu beside it
+    // publishes the whole workspace.
     cy.get('@publishReview')
-      .findByRole('button', { name: 'Publish now' })
+      .findByRole('button', { name: 'More publish options' })
       .click();
+    cy.findByRole('menuitem', { name: 'Publish all changes' }).click();
     if (expectNoErrors) {
       cy.findByText('All changes published!').should('exist');
       cy.findByText('Errors').should('not.exist');

@@ -174,8 +174,12 @@ test.describe('Conflict UX enabled', () => {
     await expect(review.getByTestId('conflict-banner')).toContainText(
       '1 conflict to resolve',
     );
-    await expect(review.getByText('1 unpublished change')).toBeVisible();
-    await expect(review.getByRole('checkbox')).toHaveCount(0);
+    await expect(review.getByText('0 of 1 changes selected')).toBeVisible();
+    // A conflicted change cannot be selected for publishing.
+    await expect(review.getByLabel(/^Select change /)).toBeDisabled();
+    await expect(
+      review.getByTestId('canvas-publish-review-select-all'),
+    ).toBeDisabled();
     await expect(review.getByTestId('change-conflict-icon')).toHaveCount(1);
 
     const conflictRow = review
@@ -318,7 +322,7 @@ test.describe('Conflict UX enabled', () => {
     await canvas.openCanvas(canvasPage);
     let review = await openPublishReview(page);
 
-    await expect(review.getByText('1 unpublished change')).toBeVisible();
+    await expect(review.getByText('0 of 1 changes selected')).toBeVisible();
     await expect(review.getByTestId('conflict-banner')).toBeHidden();
 
     await updateCanvasPageTitleOutsideAutoSave(
@@ -335,8 +339,12 @@ test.describe('Conflict UX enabled', () => {
     await expect(review.getByTestId('conflict-banner')).toContainText(
       '1 conflict to resolve',
     );
-    await expect(review.getByText('1 unpublished change')).toBeVisible();
-    await expect(review.getByRole('checkbox')).toHaveCount(0);
+    await expect(review.getByText('0 of 1 changes selected')).toBeVisible();
+    // A conflicted change cannot be selected for publishing.
+    await expect(review.getByLabel(/^Select change /)).toBeDisabled();
+    await expect(
+      review.getByTestId('canvas-publish-review-select-all'),
+    ).toBeDisabled();
     await expect(review.getByTestId('change-conflict-icon')).toHaveCount(1);
   });
 });
@@ -370,9 +378,10 @@ test.describe('Conflict UX disabled', () => {
 
     await expect(review.getByTestId('conflict-banner')).toBeHidden();
     await expect(review.getByTestId('change-conflict-icon')).toBeHidden();
-    await expect(review.getByText('1 unpublished change')).toBeVisible();
+    await expect(review.getByText('0 of 1 changes selected')).toBeVisible();
+    await review.getByTestId('canvas-publish-review-select-all').click();
     await expect(
-      review.getByRole('button', { name: 'Publish now' }),
+      review.getByRole('button', { name: 'Publish 1 selected' }),
     ).toBeEnabled();
   });
 });
