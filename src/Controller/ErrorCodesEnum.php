@@ -7,12 +7,13 @@ namespace Drupal\canvas\Controller;
 /**
  * Error codes the Canvas HTTP API sends alongside an error message.
  *
- * Codes 1 to 3 belonged to the 1.x per-item publish and 7 to the workspace
+ * Codes 1 and 2 belonged to the 1.x per-item publish and 7 to the workspace
  *
  * @see \Drupal\canvas\EventSubscriber\ApiExceptionSubscriber
  */
 enum ErrorCodesEnum: int {
 
+  case GlobalAssetNotPublished = 3;
   case ItemEntityUpdatedExternally = 4;
   case NoActiveConflictMatchingConflictId = 5;
   case AutoSaveItemNotFound = 6;
@@ -23,6 +24,7 @@ enum ErrorCodesEnum: int {
 
   public function getMessage(): string {
     return match($this) {
+      self::GlobalAssetNotPublished => 'When publishing components you must also publish the Global CSS and any pending Brand kit changes. Please select them and retry.',
       self::ItemEntityUpdatedExternally => 'Conflict detected.',
       // Race condition for resolving the conflict: somebody else resolved the
       // conflict, but the auto-save still exists.

@@ -58,6 +58,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -1549,12 +1550,181 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
   /**
    * Sends the publish request the UI sends after a review.
    */
-  private function publishReviewed(string $workspace_id, array $pending_changes): Response {
+  private function publishReviewed(string $workspace_id, array $pending_changes, ?array $selection = NULL): Response {
     $this->startNewRequest();
     return $this->request($this->sessionRequest('POST', Url::fromRoute('canvas.api.auto-save.post')->toString(), [
       'workspace' => $workspace_id,
       'pendingChanges' => $pending_changes,
-    ]));
+    ] + ($selection === NULL ? [] : ['selection' => $selection])));
+  }
+
+  /**
+   * A selection of the reviewed changes publishes without the others.
+   *
+   * @see \Drupal\canvas\Controller\ApiAutoSaveController::post()
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   */
+  #[TestWith([AutoSaveWorkspace::ID])]
+  #[TestWith(['campaign'])]
+  public function testPublishSelection(string $workspace_id): void {
+    // @todo Remove the use of 'canvas_dev_cd' flag in https://git.drupalcode.org/project/canvas/-/work_items/3591732
+    $this->enableModules(['canvas_dev_cd']);
+    $this->setUpCurrentUser(permissions: [
+      AutoSaveManager::PUBLISH_PERMISSION,
+      JavaScriptComponent::ADMIN_PERMISSION,
+      Page::EDIT_PERMISSION,
+      'bypass node access',
+      'administer workspaces',
+    ]);
+    if ($workspace_id !== AutoSaveWorkspace::ID) {
+      Workspace::create(['id' => $workspace_id, 'label' => 'Campaign'])->save();
+      $this->request($this->sessionRequest('POST', Url::fromRoute('canvas.api.workspaces.activate', ['workspace' => $workspace_id])->toString(), []));
+    }
+    $auto_save_manager = $this->container->get(AutoSaveManager::class);
+    \assert($auto_save_manager instanceof AutoSaveManager);
+    $workspace_manager = $this->container->get(WorkspaceManagerInterface::class);
+    $key = static fn (NodeInterface $node): string => \sprintf('%s:node:%d:en', $workspace_id, $node->id());
+    $selected_node = $this->stageArticleDraft($workspace_id, 'Selected title');
+    $other_node = $this->stageArticleDraft($workspace_id, 'Other title');
+    $reviewed = $this->reviewedChanges();
+    self::assertSame([$key($selected_node), $key($other_node)], \array_keys($reviewed));
+
+    // A selection must name reviewed changes.
+    $bad_selections = [
+      'The selection must be a list of one or more pending change keys.' => [[], 'not a list', [1], ['a' => $key($selected_node)]],
+      'The selected pending change "unknown" is not in pendingChanges.' => [[$key($selected_node), 'unknown']],
+    ];
+    foreach ($bad_selections as $expected_message => $selections) {
+      foreach ($selections as $selection) {
+        $this->startNewRequest();
+        $request = $this->sessionRequest('POST', Url::fromRoute('canvas.api.auto-save.post')->toString(), [
+          'workspace' => $workspace_id,
+          'pendingChanges' => $reviewed,
+          'selection' => $selection,
+        ]);
+        // The OpenAPI request validator would refuse some of these bodies
+        // first; the controller's own check is what is under test.
+        $request->headers->set('X-NO-OPENAPI-VALIDATION', 'the controller check is under test');
+        try {
+          $this->request($request);
+          self::fail('Expected a 400.');
+        }
+        catch (BadRequestHttpException $e) {
+          self::assertSame($expected_message, $e->getMessage());
+        }
+      }
+    }
+    self::assertSame('Live title', $this->liveTitle($selected_node));
+
+    // A change that was edited after the review blocks a selection only when
+    // it is selected.
+    $workspace_manager->executeInWorkspace($workspace_id, static function () use ($other_node, $auto_save_manager): void {
+      $draft = Node::load($other_node->id());
+      \assert($draft instanceof NodeInterface);
+      $draft->setTitle('Edited after review');
+      $auto_save_manager->saveEntity($draft, 'another-client');
+    });
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$key($selected_node), $key($other_node)]);
+    self::assertSame(Response::HTTP_CONFLICT, $response->getStatusCode());
+    $errors = static::decodeResponse($response)['errors'];
+    self::assertSame([$key($other_node)], \array_column(\array_column($errors, 'source'), 'pointer'));
+    self::assertSame([ErrorCodesEnum::PendingChangesOutdated->value], \array_column($errors, 'code'));
+    self::assertSame('Live title', $this->liveTitle($selected_node));
+
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$key($selected_node)]);
+    self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
+    self::assertSame(['message' => 'Successfully published 1 item.'], static::decodeResponse($response));
+    self::assertSame('Selected title', $this->liveTitle($selected_node));
+    self::assertSame('Live title', $this->liveTitle($other_node));
+    $reviewed = $this->reviewedChanges();
+    self::assertSame([$key($other_node)], \array_keys($reviewed));
+    // The workspace of the selection is still the active one.
+    self::assertSame($workspace_id, $this->container->get(WorkspaceAutoSave::class)->getStagingWorkspaceId());
+
+    // A change that was published is no longer a pending change.
+    $response = $this->publishReviewed($workspace_id, $reviewed + [$key($selected_node) => 'published'], [$key($selected_node)]);
+    self::assertSame(Response::HTTP_CONFLICT, $response->getStatusCode());
+    self::assertSame('This change was discarded or published after the review.', static::decodeResponse($response)['errors'][0]['detail']);
+
+    // A code component needs the pending changes of the global asset library.
+    $code_component = JavaScriptComponent::create([
+      'machineName' => 'hero',
+      'name' => 'Hero',
+      'status' => TRUE,
+      'props' => [],
+      'slots' => [],
+      'js' => ['original' => 'console.log("live")', 'compiled' => 'console.log("live")'],
+      'css' => ['original' => '', 'compiled' => ''],
+      'dataDependencies' => [],
+    ]);
+    $code_component->save();
+    $library = AssetLibrary::load(AssetLibrary::GLOBAL_ID);
+    \assert($library instanceof AssetLibrary);
+    $workspace_manager->executeInWorkspace($workspace_id, static function () use ($code_component, $library, $auto_save_manager): void {
+      $auto_save_manager->saveEntity((clone $code_component)->set('name', 'Hero draft'));
+      $auto_save_manager->saveEntity((clone $library)->set('label', 'Library draft'));
+    });
+    $component_key = "$workspace_id:js_component:hero";
+    $library_key = "$workspace_id:asset_library:global";
+    $reviewed = $this->reviewedChanges();
+    self::assertEqualsCanonicalizing([$key($other_node), $component_key, $library_key], \array_keys($reviewed));
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$component_key]);
+    self::assertSame(Response::HTTP_FAILED_DEPENDENCY, $response->getStatusCode());
+    $errors = static::decodeResponse($response)['errors'];
+    self::assertCount(1, $errors);
+    $this->assertDataCompliesWithApiSpecification($errors[0], 'Error');
+    self::assertSame([
+      'detail' => ErrorCodesEnum::GlobalAssetNotPublished->getMessage(),
+      'source' => ['pointer' => $library_key],
+      'code' => ErrorCodesEnum::GlobalAssetNotPublished->value,
+      'meta' => [
+        'entity_type' => AssetLibrary::ENTITY_TYPE_ID,
+        'entity_id' => AssetLibrary::GLOBAL_ID,
+        'label' => 'Library draft',
+        ApiAutoSaveController::AUTO_SAVE_KEY => $library_key,
+      ],
+    ], $errors[0]);
+    self::assertSame('Hero', JavaScriptComponent::load('hero')?->label());
+    // The global asset library on its own, or with the component, publishes.
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$component_key, $library_key]);
+    self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
+    self::assertSame(['message' => 'Successfully published 2 items.'], static::decodeResponse($response));
+    $config_storage = fn (string $entity_type_id) => $this->container->get(EntityTypeManagerInterface::class)->getStorage($entity_type_id);
+    self::assertSame('Hero draft', $config_storage(JavaScriptComponent::ENTITY_TYPE_ID)->loadUnchanged('hero')?->label());
+    self::assertSame('Library draft', $config_storage(AssetLibrary::ENTITY_TYPE_ID)->loadUnchanged(AssetLibrary::GLOBAL_ID)?->label());
+    self::assertSame('Live title', $this->liveTitle($other_node));
+
+    // A refused selection names its items by the keys of their workspace, not
+    // of the temporary workspace they were validated in.
+    // The session may hold the named workspace; the page and its external
+    // edit are Live saves.
+    $page = Page::create(['title' => 'Live page', 'status' => TRUE]);
+    $workspace_manager->executeOutsideWorkspace(static fn () => $page->save());
+    $workspace_manager->executeInWorkspace($workspace_id, static function () use ($page, $auto_save_manager): void {
+      $auto_save_manager->saveEntity((clone $page)->set('title', 'Draft page'));
+    });
+    $page->set('title', 'Externally edited page');
+    $page->setNewRevision();
+    $workspace_manager->executeOutsideWorkspace(static fn () => $page->save());
+    $page_key = \sprintf('%s:%s:%d:en', $workspace_id, Page::ENTITY_TYPE_ID, $page->id());
+    $this->startNewRequest();
+    $response = $this->request($this->sessionRequest('GET', Url::fromRoute('canvas.api.auto-save.get')->toString()));
+    $reviewed = \array_map(static fn (array $entry): string => $entry['data_hash'], static::decodeResponse($response)['data']);
+    self::assertSame([$page_key, $key($other_node)], \array_keys($reviewed));
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$page_key]);
+    self::assertSame(Response::HTTP_CONFLICT, $response->getStatusCode(), (string) $response->getContent());
+    $errors = static::decodeResponse($response)['errors'];
+    self::assertCount(1, $errors);
+    self::assertSame(ErrorCodesEnum::ItemEntityUpdatedExternally->value, $errors[0]['code']);
+    self::assertSame(['pointer' => $page_key], $errors[0]['source']);
+    self::assertSame($page_key, $errors[0]['meta'][ApiAutoSaveController::AUTO_SAVE_KEY]);
+    // The conflicted change does not block the other one.
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$key($other_node)]);
+    self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
+    self::assertSame('Edited after review', $this->liveTitle($other_node));
+    // No temporary workspace is left, and the API never lists one.
+    $workspace_ids = \array_keys(Workspace::loadMultiple());
+    self::assertEqualsCanonicalizing(\array_unique([AutoSaveWorkspace::ID, $workspace_id]), $workspace_ids);
   }
 
   /**

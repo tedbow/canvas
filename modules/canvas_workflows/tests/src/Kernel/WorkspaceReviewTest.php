@@ -796,6 +796,19 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertInstanceOf(User::class, $editor);
     $this->setCurrentUser($editor);
 
+    // A workspace is reviewed and published as a whole: the Canvas publish
+    // API refuses a selection of its pending changes.
+    // @see \Drupal\canvas\Controller\ApiAutoSaveController::post()
+    $publisher = $this->createUser([AutoSaveManager::PUBLISH_PERMISSION]);
+    self::assertInstanceOf(User::class, $publisher);
+    $this->setCurrentUser($publisher);
+    $this->assertRefused(BadRequestHttpException::class, 'POST', Url::fromRoute('canvas.api.auto-save.post')->toString(), [
+      'workspace' => 'campaign',
+      'pendingChanges' => ['campaign:node:1:en' => 'hash'],
+      'selection' => ['campaign:node:1:en'],
+    ]);
+    $this->setCurrentUser($editor);
+
     // Transitions: the body, the state machine and the permission.
     $this->assertRefused(BadRequestHttpException::class, 'POST', $status_url, []);
     $this->assertRefused(ConflictHttpException::class, 'POST', $status_url, ['transition' => 'approve']);

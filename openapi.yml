@@ -332,9 +332,9 @@ paths:
                   data:
                     $ref: '#/components/schemas/AutoSaveCollection'
   /canvas/api/v0/auto-saves/publish:
-    description: Publishes the active workspace as a whole.
+    description: Publishes the active workspace as a whole, or a selection of its pending changes.
     post:
-      summary: Publish every pending change in the active workspace
+      summary: Publish every pending change in the active workspace, or the selected ones
       requestBody:
         content:
           application/json:
@@ -366,16 +366,19 @@ paths:
                     examples:
                       - No items to publish
         '400':
-          description: The body lacks `workspace` or `pendingChanges`.
+          description: The body lacks `workspace` or `pendingChanges`. Or `selection` is empty, names a key that is not in `pendingChanges`, or is sent to a site with the Canvas Workflows module.
           $ref: '#/components/responses/ClientErrorResponse'
         '403':
           description: The user lacks publish access to the workspace. Main requires the "publish auto-saves" or "administer workspaces" permission; a named workspace requires "administer workspaces".
           $ref: '#/components/responses/ClientErrorResponse'
         '422':
-          description: 'One or more entities have failed validation during publishing'
+          description: 'One or more entities have failed validation during publishing. With a `selection`, only the selected pending changes are validated.'
+          $ref: '#/components/responses/ClientErrorResponse'
+        '424':
+          description: 'The `selection` has a code component but not the pending changes of the global asset library or the brand kit: one error with an `ErrorCodesEnum` code, whose pointer is the auto-save key to select too.'
           $ref: '#/components/responses/ClientErrorResponse'
         '409':
-          description: 'A pre-publish gate refused the publish (e.g. a review workflow, or content_moderation blocking draft moderation states): one error with the gate''s reason as `detail` and pointer `workspace`, without a code, since the refusal comes from outside Canvas. The named workspace no longer exists or is not the active one (pointer `workspace`), or the reviewed `pendingChanges` differ from the pending list (one error per auto-save key): each of these carries an `ErrorCodesEnum` code.'
+          description: 'A pre-publish gate refused the publish (e.g. a review workflow, or content_moderation blocking draft moderation states): one error with the gate''s reason as `detail` and pointer `workspace`, without a code, since the refusal comes from outside Canvas. The named workspace no longer exists or is not the active one (pointer `workspace`), or the reviewed `pendingChanges` differ from the pending list (one error per auto-save key; with a `selection`, only the selected keys are compared): each of these carries an `ErrorCodesEnum` code.'
           $ref: '#/components/responses/ClientErrorResponse'
   /canvas/api/v0/auto-saves/{entityTypeId}/{entityId}:
     description:  Interact with an auto-save entry for a particular entity
@@ -5422,13 +5425,13 @@ components:
     PublishAllRequest:
       type: object
       description: >
-        The workspace is the unit of publish: the request publishes every
-        pending change in the active workspace, so the body carries no item
-        selection. It confirms what was reviewed: the workspace the client
+        The request confirms what was reviewed: the workspace the client
         shows and the reviewed changes as auto-save key to `data_hash`, as
         `GET /auto-saves/pending` returns them. Both are required; a body
         without them is a 400. Either mismatch is a 409 and nothing is
-        published.
+        published. Without `selection` the request publishes every pending
+        change in the active workspace. With `selection` it publishes only the
+        pending changes named, and the others stay pending in the workspace.
       required:
         - workspace
         - pendingChanges
@@ -5440,9 +5443,17 @@ components:
             - spring_campaign
         pendingChanges:
           type: object
-          description: The reviewed pending changes, auto-save key to `data_hash`.
+          description: The reviewed pending changes, auto-save key to `data_hash`. With a `selection`, only the selected keys are needed.
           additionalProperties:
             type: string
+        selection:
+          type: array
+          description: The auto-save keys of the pending changes to publish, each a key of `pendingChanges`. A content entity publishes with every translation. Omit it to publish the whole workspace.
+          minItems: 1
+          items:
+            type: string
+          examples:
+            - ['spring_campaign:canvas_page:4:en']
     AssetLibrary:
       title: Asset Library
       type: object

@@ -6,7 +6,10 @@ namespace Drupal\canvas\Controller;
 
 use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
+use Drupal\canvas\Entity\AssetLibrary;
+use Drupal\canvas\Entity\BrandKit;
 use Drupal\canvas\Entity\EntityConstraintViolationList;
+use Drupal\canvas\Entity\JavaScriptComponent;
 use Drupal\canvas\Exception\Workspace\WorkspaceConflictException;
 use Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException;
 use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItem;
@@ -182,10 +185,10 @@ final class ApiAutoSaveController extends ApiControllerBase {
   }
 
   /**
-   * Publishes the active workspace.
+   * Publishes the active workspace, or a selection of its pending changes.
    *
-   * The whole workspace publishes atomically; the request body selects no
-   * items. It confirms what the editor reviewed, and both fields are required:
+   * The request body confirms what the editor reviewed, and both of these
+   * fields are required:
    * - `workspace`: the workspace the client shows. Another tab can switch the
    *   session, and a deleted or no longer viewable workspace drops it to Main,
    *   so without this the request would publish a workspace the editor never
@@ -195,7 +198,25 @@ final class ApiAutoSaveController extends ApiControllerBase {
    *   listing each key, so nothing unseen gets published.
    * A body without either field is a 400 and publishes nothing.
    *
-   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher
+   * Without `selection` the whole workspace publishes atomically.
+   *
+   * With `selection`, a list of keys of `pendingChanges`, only those pending
+   * changes publish, atomically, and the others stay pending in the
+   * workspace:
+   * - Only the selected entries are compared with the pending list and only
+   *   they are validated, so another pending change that was edited or is
+   *   invalid does not block the selection.
+   * - A selected content entity publishes with every translation, and a
+   *   selected config entity with its staged translations.
+   * - A selected code component needs the pending global asset library and
+   *   brand kit changes selected too: a 424 names the one that is missing.
+   * - An empty selection, a key without a reviewed hash, and a site with the
+   *   Canvas Workflows module are a 400.
+   * Core publishes a workspace whole, so only this API can publish a
+   * selection.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publish()
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
    */
   public function post(Request $request): JsonResponse {
     $body = \json_decode($request->getContent(), TRUE);
@@ -206,6 +227,7 @@ final class ApiAutoSaveController extends ApiControllerBase {
     if (!\is_array($body['pendingChanges'] ?? NULL)) {
       throw new BadRequestHttpException('Missing pendingChanges');
     }
+    $selection = $this->getSelection($body);
     $active_id = $this->workspaceAutoSave->getStagingWorkspaceId();
     $workspace_id = $body['workspace'];
     /** @var \Drupal\workspaces\WorkspaceInterface|null $workspace */
@@ -225,17 +247,36 @@ final class ApiAutoSaveController extends ApiControllerBase {
       );
     }
 
-    $stale_response = $this->stalePendingChangesResponse($body['pendingChanges']);
+    $stale_response = $this->stalePendingChangesResponse($body['pendingChanges'], $selection);
     if ($stale_response !== NULL) {
       return $stale_response;
     }
+    if ($selection !== NULL) {
+      $dependency_response = $this->unselectedGlobalAssetResponse($selection);
+      if ($dependency_response !== NULL) {
+        return $dependency_response;
+      }
+    }
 
     try {
-      $published_count = $this->canvasWorkspacePublisher->publish($workspace_id);
+      $published_count = $selection === NULL
+        ? $this->canvasWorkspacePublisher->publish($workspace_id)
+        : $this->canvasWorkspacePublisher->publishSelected($workspace_id, $selection);
     }
     catch (WorkspacePublishValidationException $e) {
       $violations_response = self::createJsonResponseFromViolationSets(...$e->getViolationSets());
       \assert($violations_response instanceof JsonResponse);
+      if ($selection !== NULL) {
+        // The selection was validated in a temporary workspace, which some
+        // violations name; the client knows the keys of its own workspace.
+        $data = \json_decode((string) $violations_response->getContent(), TRUE);
+        foreach ($data['errors'] as &$error) {
+          $error['detail'] = CanvasWorkspacePublisher::toSourceAutoSaveKey($error['detail'], $workspace_id);
+          $error['source']['pointer'] = CanvasWorkspacePublisher::toSourceAutoSaveKey($error['source']['pointer'], $workspace_id);
+        }
+        unset($error);
+        $violations_response->setData($data);
+      }
       return $violations_response;
     }
     catch (WorkspacePublishException $e) {
@@ -270,17 +311,105 @@ final class ApiAutoSaveController extends ApiControllerBase {
   }
 
   /**
+   * The selection of pending changes a publish request names, if any.
+   *
+   * @param array<mixed> $body
+   *   The request body, with its `pendingChanges`.
+   *
+   * @return list<string>|null
+   *   The selected auto-save keys, or NULL when the request is for the whole
+   *   workspace.
+   *
+   * @throws \Symfony\Component\HttpKernel\Exception\BadRequestHttpException
+   */
+  private function getSelection(array $body): ?array {
+    if (!\array_key_exists('selection', $body)) {
+      return NULL;
+    }
+    $selection = $body['selection'];
+    if (!\is_array($selection) || $selection === [] || !\array_is_list($selection) || \array_filter($selection, \is_string(...)) !== $selection) {
+      throw new BadRequestHttpException('The selection must be a list of one or more pending change keys.');
+    }
+    $selection = \array_values(\array_unique($selection));
+    foreach ($selection as $key) {
+      if (!\is_scalar($body['pendingChanges'][$key] ?? NULL)) {
+        throw new BadRequestHttpException(\sprintf('The selected pending change "%s" is not in pendingChanges.', $key));
+      }
+    }
+    // @todo Support a selection when a workspace is reviewed and published as a whole by Canvas Workflows.
+    if ($this->moduleHandler->moduleExists('canvas_workflows')) {
+      throw new BadRequestHttpException('A selection of pending changes cannot be published when the Canvas Workflows module is installed.');
+    }
+    return $selection;
+  }
+
+  /**
+   * The 424 for a selection with a code component but not its global assets.
+   *
+   * A code component is built against the global asset library and the brand
+   * kit, so their pending changes must publish with it.
+   *
+   * @param list<string> $selection
+   *   The selected auto-save keys.
+   *
+   * @return \Symfony\Component\HttpFoundation\JsonResponse|null
+   *   One error for the first pending global asset that is not selected, or
+   *   NULL when the selection has no code component or misses none.
+   *
+   * @todo Improve this in https://www.drupal.org/project/canvas/issues/3535038
+   */
+  private function unselectedGlobalAssetResponse(array $selection): ?JsonResponse {
+    $pending = $this->getPublishableAutoSaves(with_conflicts: FALSE);
+    $selected_types = \array_column(\array_intersect_key($pending, \array_flip($selection)), 'entity_type');
+    if (!\in_array(JavaScriptComponent::ENTITY_TYPE_ID, $selected_types, TRUE)) {
+      return NULL;
+    }
+    foreach ([AssetLibrary::load(AssetLibrary::GLOBAL_ID), BrandKit::load(BrandKit::GLOBAL_ID)] as $global_dependency) {
+      if ($global_dependency === NULL) {
+        continue;
+      }
+      $key = AutoSaveManager::getAutoSaveKey($global_dependency);
+      if (!\array_key_exists($key, $pending) || \in_array($key, $selection, TRUE)) {
+        continue;
+      }
+      return new JsonResponse(data: [
+        'errors' => [
+          [
+            'detail' => ErrorCodesEnum::GlobalAssetNotPublished->getMessage(),
+            'source' => ['pointer' => $key],
+            'code' => ErrorCodesEnum::GlobalAssetNotPublished->value,
+            'meta' => [
+              'entity_type' => $pending[$key]['entity_type'],
+              'entity_id' => $pending[$key]['entity_id'],
+              'label' => $pending[$key]['label'],
+              self::AUTO_SAVE_KEY => $key,
+            ],
+          ],
+        ],
+      ], status: Response::HTTP_FAILED_DEPENDENCY);
+    }
+    return NULL;
+  }
+
+  /**
    * The 409 for a reviewed list that no longer matches the pending list.
    *
    * @param array<mixed> $reviewed
    *   The client's `key => data_hash` map.
+   * @param list<string>|null $selection
+   *   The selected auto-save keys: only they are compared. NULL compares the
+   *   whole list.
    *
    * @return \Symfony\Component\HttpFoundation\JsonResponse|null
    *   One error per added, changed or discarded key, or NULL when they match.
    */
-  private function stalePendingChangesResponse(array $reviewed): ?JsonResponse {
+  private function stalePendingChangesResponse(array $reviewed, ?array $selection = NULL): ?JsonResponse {
     $reviewed = \array_map(\strval(...), \array_filter($reviewed, \is_scalar(...)));
     $pending = $this->getPublishableAutoSaves(with_conflicts: FALSE);
+    if ($selection !== NULL) {
+      $reviewed = \array_intersect_key($reviewed, \array_flip($selection));
+      $pending = \array_intersect_key($pending, \array_flip($selection));
+    }
     $errors = [];
     foreach (\array_unique([...\array_keys($pending), ...\array_keys($reviewed)]) as $key) {
       $entry = $pending[$key] ?? NULL;
