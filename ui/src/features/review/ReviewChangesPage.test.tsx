@@ -234,12 +234,12 @@ describe('ReviewChangesPage', () => {
     expect(mocks.dispatch).toHaveBeenCalledWith(unsetActivePanel());
   });
 
-  it('publishes all changes when the new version is applied', async () => {
+  it('publishes selected changes when the new version is applied', async () => {
     const user = userEvent.setup();
     renderReviewPage();
 
     await user.click(
-      screen.getByRole('button', { name: 'Publish all changes' }),
+      screen.getByRole('button', { name: 'Publish selected changes' }),
     );
 
     await waitFor(() => {
@@ -368,7 +368,7 @@ describe('ReviewChangesPage', () => {
     );
 
     expect(
-      screen.getByRole('switch', { name: /Keep new version/ }),
+      screen.getByRole('switch', { name: /Selected for publishing/ }),
     ).toHaveAttribute('aria-checked', 'false');
 
     await user.click(screen.getByRole('button', { name: 'Discard changes' }));

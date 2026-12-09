@@ -131,6 +131,8 @@ describe('publishAllPendingChanges request', () => {
   let serverHash: string;
   let releaseAutoSave: () => void;
   let autoSaveGate: Promise<void>;
+  // More pending changes for the pending list to report.
+  let otherPendingChanges: Record<string, typeof pendingChange>;
 
   const json = (body: unknown, status: number) =>
     new Response(JSON.stringify(body), {
@@ -142,6 +144,7 @@ describe('publishAllPendingChanges request', () => {
     publishPosts = [];
     publishResponse = () => json({ message: 'Published' }, 200);
     serverHash = pendingChange.data_hash;
+    otherPendingChanges = {};
     autoSaveGate = new Promise((resolve) => {
       releaseAutoSave = resolve;
     });
@@ -157,7 +160,10 @@ describe('publishAllPendingChanges request', () => {
         }
         if (request.method === 'GET') {
           return json(
-            { [pendingKey]: { ...pendingChange, data_hash: serverHash } },
+            {
+              [pendingKey]: { ...pendingChange, data_hash: serverHash },
+              ...otherPendingChanges,
+            },
             200,
           );
         }
@@ -185,9 +191,11 @@ describe('publishAllPendingChanges request', () => {
     await store.dispatch(
       pendingChangesApi.endpoints.getAllPendingChanges.initiate(),
     );
-    const publish = () =>
+    const publish = (selection?: string[]) =>
       store.dispatch(
-        pendingChangesApi.endpoints.publishAllPendingChanges.initiate(),
+        pendingChangesApi.endpoints.publishAllPendingChanges.initiate(
+          selection,
+        ),
       );
     const cached = () =>
       pendingChangesApi.endpoints.getAllPendingChanges.select(undefined)(
@@ -207,6 +215,28 @@ describe('publishAllPendingChanges request', () => {
         pendingChanges: { [pendingKey]: pendingChange.data_hash },
       },
     ]);
+  });
+
+  // A selection names the pending changes to publish. The others stay in the
+  // cached list, as they stay pending in the workspace.
+  it('sends the selection and keeps the unselected pending changes', async () => {
+    const otherKey = 'canvas_page:3:en';
+    otherPendingChanges = {
+      [otherKey]: { ...pendingChange, entity_id: 3, data_hash: 'other-hash' },
+    };
+    const { publish, cached } = await setup();
+    await publish([pendingKey]);
+    expect(publishPosts).toEqual([
+      {
+        workspace: 'main',
+        pendingChanges: {
+          [pendingKey]: pendingChange.data_hash,
+          [otherKey]: 'other-hash',
+        },
+        selection: [pendingKey],
+      },
+    ]);
+    expect(Object.keys(cached() ?? {})).toEqual([otherKey]);
   });
 
   // The user's own edit can still be saving when they click publish. The

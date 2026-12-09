@@ -25,6 +25,10 @@
   background-color: var(--blue-9) !important;
 }
 
+.selectAll {
+  color: var(--blue-9);
+}
+
 .loading {
   padding-right: 10px;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import AppWrapper from '@tests/vitest/components/AppWrapper';
 
 import { makeStore } from '@/app/store';
@@ -46,5 +47,31 @@ describe('ChangeGroup', () => {
 
     expect(screen.getByText('Assets')).toBeInTheDocument();
     expect(screen.getByText('Brand kit')).toBeInTheDocument();
+    // Without a selection to update, the rows are not selectable.
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('selects every change of the group from the group checkbox', async () => {
+    const store = makeStore();
+    const setSelectedChanges = vi.fn();
+
+    render(
+      <AppWrapper store={store} location="/" path="*">
+        <ChangeGroup
+          entityType="asset_library"
+          changes={[brandKitChange]}
+          isBusy={false}
+          selectedChanges={[]}
+          setSelectedChanges={setSelectedChanges}
+          onDiscardClick={vi.fn()}
+        />
+      </AppWrapper>,
+    );
+
+    expect(screen.getByLabelText('Select change Brand kit')).not.toBeChecked();
+    await userEvent.click(
+      screen.getByLabelText('Select all changes in Assets'),
+    );
+    expect(setSelectedChanges).toHaveBeenCalledWith([brandKitChange]);
   });
 });

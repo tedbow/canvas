@@ -144,14 +144,35 @@ describe('PublishReview workspace states', () => {
       screen.queryByRole('button', { name: 'Approve' }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: 'More publish options' }),
-    ).not.toBeInTheDocument();
-    expect(
       screen.queryByText('Publishing failed because of a conflict.'),
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Publish now' }));
-    expect(props.onPublishClick).toHaveBeenCalledWith();
+    // The changes are selectable, and the publish menu only offers to publish
+    // the whole workspace.
+    expect(
+      screen.queryByRole('button', { name: 'Publish now' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'No items selected' }),
+    ).toBeDisabled();
+    await user.click(screen.getByTestId('canvas-publish-review-select-all'));
+    await user.click(
+      screen.getByRole('button', { name: 'Publish 1 selected' }),
+    );
+    expect(props.onPublishClick).toHaveBeenLastCalledWith([
+      expect.objectContaining({ pointer: 'canvas_page:1:en' }),
+    ]);
+
+    await user.click(
+      screen.getByRole('button', { name: 'More publish options' }),
+    );
+    expect(
+      screen.queryByRole('menuitem', { name: 'Schedule publish' }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Publish all changes' }),
+    );
+    expect(props.onPublishClick).toHaveBeenLastCalledWith();
   });
 
   it('shows the workspace label and a draft badge in the header', async () => {

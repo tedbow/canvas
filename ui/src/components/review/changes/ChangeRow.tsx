@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   ClockIcon,
   DotsVerticalIcon,
@@ -8,6 +8,7 @@ import {
   Avatar,
   Badge,
   Box,
+  Checkbox,
   DropdownMenu,
   Flex,
   IconButton,
@@ -27,6 +28,9 @@ import styles from './ChangeRow.module.css';
 interface ChangeRowProps {
   change: UnpublishedChange;
   isBusy: boolean;
+  // The row is selectable only when both are given.
+  selectedChanges?: UnpublishedChange[];
+  setSelectedChanges?: (changes: UnpublishedChange[]) => void;
   onDiscardClick: (change: UnpublishedChange) => void;
   onViewClick?: (change: UnpublishedChange) => void;
   isViewChangeAvailable?: (change: UnpublishedChange) => boolean;
@@ -40,6 +44,8 @@ interface ChangeRowProps {
 const ChangeRow = ({
   change,
   isBusy = false,
+  selectedChanges,
+  setSelectedChanges,
   onDiscardClick,
   onViewClick,
   isViewChangeAvailable,
@@ -59,6 +65,10 @@ const ChangeRow = ({
     (isViewChangeAvailable ? isViewChangeAvailable(change) : true);
   const color = hasConflict ? 'red' : undefined;
   const weight = 'regular';
+
+  const isSelected = useMemo(() => {
+    return !!selectedChanges?.some((c) => c.pointer === change.pointer);
+  }, [change.pointer, selectedChanges]);
 
   // Check if this page is unpublished
   const { isUnpublished, willBeUnpublished } = useMemo(() => {
@@ -81,11 +91,36 @@ const ChangeRow = ({
     return { isUnpublished, willBeUnpublished };
   }, [change.entity_type, change.entity_id, pageStatusMap]);
 
+  const handleChangeSelection = useCallback(
+    (checked: boolean) => {
+      if (hasConflict || !selectedChanges || !setSelectedChanges) {
+        return;
+      }
+      if (checked) {
+        setSelectedChanges([...selectedChanges, change]);
+      } else {
+        setSelectedChanges(
+          selectedChanges.filter((c) => c.pointer !== change.pointer),
+        );
+      }
+    },
+    [change, hasConflict, selectedChanges, setSelectedChanges],
+  );
+
   return (
     <li className={styles.changeRow} data-testid="pending-change-row">
       <Flex as="div" direction="row" align="start" justify="between" gap="4">
         <Text as="label" color={color} weight={weight} size="1">
           <Flex as="div" direction="row" align="start" gap="2" pt="1">
+            {selectedChanges && setSelectedChanges && (
+              <Checkbox
+                size="1"
+                disabled={isBusy || hasConflict}
+                aria-label={`Select change ${changeLabel}`}
+                onCheckedChange={handleChangeSelection}
+                checked={isSelected}
+              />
+            )}
             <Flex height="16px" align="center">
               {hasConflict ? (
                 <Tooltip content="This change has a conflict">

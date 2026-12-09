@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { format } from 'date-fns';
 import {
@@ -13,6 +13,7 @@ import {
   Box,
   Button,
   Callout,
+  Checkbox,
   DropdownMenu,
   Flex,
   Heading,
@@ -65,7 +66,8 @@ interface PublishReviewProps {
   errors?: ErrorResponse | undefined;
   open?: boolean;
   workspace?: Workspace | null;
-  onPublishClick: () => void;
+  // Publishes the given changes, or the whole workspace when none are given.
+  onPublishClick: (selectedChanges?: UnpublishedChange[]) => void;
   onDiscardClick: (selectedChange: UnpublishedChange) => void;
   onViewClick?: (change: UnpublishedChange) => void;
   onReviewAllChanges?: (changes: UnpublishedChange[]) => void;
@@ -131,9 +133,54 @@ const PublishReview: React.FC<PublishReviewProps> = ({
     isTransitioning ||
     isScheduling;
 
-  // Publishing covers the whole workspace, so one conflicted change makes the
-  // server refuse the whole request: the conflicts must be resolved first.
+  // Publishing the whole workspace includes every conflicted change, and one
+  // of them makes the server refuse the request: the conflicts must be
+  // resolved first. A selection cannot hold a conflicted change.
   const hasUnresolvedConflicts = conflictUxEnabled && conflictCount > 0;
+
+  // A workspace under review is reviewed and published as a whole.
+  const selectionEnabled = !workflowsEnabled;
+  const [selectedChanges, setSelectedChanges] = useState<UnpublishedChange[]>(
+    [],
+  );
+
+  const selectableChanges = useMemo(
+    () =>
+      conflictUxEnabled
+        ? changes.filter((change) => !change.hasConflict)
+        : changes,
+    [changes, conflictUxEnabled],
+  );
+
+  // The selection, as the rows of the current list: a selected change can be
+  // edited, discarded or become conflicted while the panel is open.
+  const selectedAvailableChanges = useMemo(() => {
+    const selectedPointers = new Set(
+      selectedChanges.map((change) => change.pointer),
+    );
+    return selectableChanges.filter((change) =>
+      selectedPointers.has(change.pointer),
+    );
+  }, [selectableChanges, selectedChanges]);
+
+  const allSelected = useMemo(() => {
+    if (!selectedAvailableChanges.length) return false;
+    if (selectedAvailableChanges.length < selectableChanges.length) {
+      return 'indeterminate';
+    }
+    return true;
+  }, [selectableChanges.length, selectedAvailableChanges.length]);
+
+  // Forget selected changes that left the list or became conflicted.
+  useEffect(() => {
+    if (selectedChanges.length !== selectedAvailableChanges.length) {
+      setSelectedChanges(selectedAvailableChanges);
+    }
+  }, [selectedAvailableChanges, selectedChanges.length]);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedChanges(allSelected === true ? [] : selectableChanges);
+  }, [allSelected, selectableChanges]);
 
   const firstConflictedChange = useMemo(
     () => changes.find((change) => change.hasConflict),
@@ -152,8 +199,8 @@ const PublishReview: React.FC<PublishReviewProps> = ({
     );
   }, [changes, conflictUxEnabled, isViewChangeAvailable]);
 
-  // Publishing covers the whole workspace: snapshot the pending pointers and
-  // show the "Published" flash once they have all left the change list.
+  // Snapshot the pointers of the changes being published and show the
+  // "Published" flash once they have all left the change list.
   const [hasPublished, setHasPublished] = useState<boolean>(false);
   const [pendingPublishPointers, setPendingPublishPointers] = useState<
     string[]
@@ -180,12 +227,21 @@ const PublishReview: React.FC<PublishReviewProps> = ({
     }
   }, [changes, errors?.errors?.length, isPublishing, pendingPublishPointers]);
 
-  // Clear the flash when new pending changes arrive.
+  // Clear the flash when new pending changes arrive, or when the changes a
+  // selective publish left behind are selected.
   useEffect(() => {
-    if (changes.length > 0 && pendingPublishPointers.length === 0) {
+    if (pendingPublishPointers.length !== 0) {
+      return;
+    }
+    if (selectionEnabled ? selectedChanges.length > 0 : changes.length > 0) {
       setHasPublished(false);
     }
-  }, [changes.length, pendingPublishPointers.length]);
+  }, [
+    changes.length,
+    pendingPublishPointers.length,
+    selectedChanges.length,
+    selectionEnabled,
+  ]);
 
   // Schedule publish dialog state.
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
@@ -205,8 +261,17 @@ const PublishReview: React.FC<PublishReviewProps> = ({
     if (isBusy) return 'Please wait';
     if (hasPublished) return 'Published';
     if (!changes?.length) return 'No changes available';
-    return 'Publish now';
-  }, [isPublishing, isBusy, hasPublished, changes]);
+    if (!selectionEnabled) return 'Publish now';
+    if (!selectedAvailableChanges.length) return 'No items selected';
+    return `Publish ${selectedAvailableChanges.length} selected`;
+  }, [
+    isPublishing,
+    isBusy,
+    hasPublished,
+    changes,
+    selectionEnabled,
+    selectedAvailableChanges.length,
+  ]);
 
   const groups: UnpublishedChangeGroups = useMemo(() => {
     if (!changes?.length) return {};
@@ -221,12 +286,30 @@ const PublishReview: React.FC<PublishReviewProps> = ({
   }, [changes]);
 
   // Publish the whole workspace
-  const handlePublishClick = () => {
+  const handlePublishAllClick = () => {
     if (!changes?.length) {
       return;
     }
     setPendingPublishPointers(changes.map((change) => change.pointer));
     onPublishClick();
+  };
+
+  // Publish the selected changes; the others stay pending in the workspace.
+  const handlePublishSelectedClick = () => {
+    if (!selectedAvailableChanges.length) {
+      return;
+    }
+    setPendingPublishPointers(
+      selectedAvailableChanges.map((change) => change.pointer),
+    );
+    onPublishClick(selectedAvailableChanges);
+  };
+
+  const handleDiscardClick = (change: UnpublishedChange) => {
+    setSelectedChanges((selected) =>
+      selected.filter((c) => c.pointer !== change.pointer),
+    );
+    onDiscardClick(change);
   };
 
   const onOpenChangeHandler = (open: boolean): void => {
@@ -235,6 +318,9 @@ const PublishReview: React.FC<PublishReviewProps> = ({
       return;
     }
     setHasPublished(false);
+    if (!open) {
+      setSelectedChanges([]);
+    }
     if (controlledOpen === undefined) {
       setInternalOpen(open);
     }
@@ -389,6 +475,54 @@ const PublishReview: React.FC<PublishReviewProps> = ({
       );
     }
 
+    // Without the workflows module, the changes are selectable: the primary
+    // action publishes the selection, and the menu publishes the workspace.
+    if (selectionEnabled) {
+      return (
+        <PermissionCheck hasPermission="publishChanges">
+          <Button
+            className={clsx({
+              [styles.buttonBlue]: isPublishing || hasPublished,
+            })}
+            disabled={
+              isBusy ||
+              !changes?.length ||
+              !canPublish ||
+              !selectedAvailableChanges.length
+            }
+            size="1"
+            variant="solid"
+            onClick={handlePublishSelectedClick}
+          >
+            {publishButtonText}
+            <Spinner loading={isPublishing}>
+              {(isPublishing || hasPublished) && <CheckIcon />}
+            </Spinner>
+          </Button>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger>
+              <IconButton
+                size="1"
+                variant="soft"
+                disabled={isBusy || !changes?.length || !canPublish}
+                aria-label="More publish options"
+              >
+                <ChevronDownIcon />
+              </IconButton>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content>
+              <DropdownMenu.Item
+                disabled={hasUnresolvedConflicts}
+                onSelect={handlePublishAllClick}
+              >
+                Publish all changes
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
+        </PermissionCheck>
+      );
+    }
+
     // Displays "Publish now", plus schedule/review options when the workflows
     // module is enabled. Non-publishing users see only review actions (such as
     // returning an approved workspace to draft).
@@ -406,7 +540,7 @@ const PublishReview: React.FC<PublishReviewProps> = ({
           }
           size="1"
           variant="solid"
-          onClick={handlePublishClick}
+          onClick={handlePublishAllClick}
         >
           {publishButtonText}
           <Spinner loading={isPublishing}>
@@ -526,13 +660,35 @@ const PublishReview: React.FC<PublishReviewProps> = ({
                 type="scroll"
               >
                 <ReviewErrors errorState={errors} />
+                {selectionEnabled && changes.length > 0 && (
+                  <Box px="4" pt="4">
+                    <Text as="label" size="1" className={styles.selectAll}>
+                      <Flex as="div" direction="row" align="center" gap="2">
+                        <Checkbox
+                          id="select-all-changes"
+                          size="1"
+                          disabled={isBusy || !selectableChanges.length}
+                          checked={allSelected}
+                          onCheckedChange={handleSelectAll}
+                          aria-label="Select all changes"
+                          data-testid="canvas-publish-review-select-all"
+                        />
+                        Select All
+                      </Flex>
+                    </Text>
+                  </Box>
+                )}
                 <Box px="4" pt="4">
                   <Text size="1">
-                    {changes.length
-                      ? `${changes.length} unpublished ${
-                          changes.length === 1 ? 'change' : 'changes'
-                        }`
-                      : 'All changes published!'}
+                    {!changes.length && 'All changes published!'}
+                    {changes.length > 0 &&
+                      selectionEnabled &&
+                      `${selectedAvailableChanges.length} of ${changes.length} changes selected`}
+                    {changes.length > 0 &&
+                      !selectionEnabled &&
+                      `${changes.length} unpublished ${
+                        changes.length === 1 ? 'change' : 'changes'
+                      }`}
                   </Text>
                 </Box>
                 {conflictUxEnabled && conflictCount > 0 && (
@@ -549,7 +705,13 @@ const PublishReview: React.FC<PublishReviewProps> = ({
                     <ChangeList
                       groups={groups}
                       isBusy={isBusy}
-                      onDiscardClick={onDiscardClick}
+                      selectedChanges={
+                        selectionEnabled ? selectedChanges : undefined
+                      }
+                      setSelectedChanges={
+                        selectionEnabled ? setSelectedChanges : undefined
+                      }
+                      onDiscardClick={handleDiscardClick}
                       onViewClick={onViewClick}
                       isViewChangeAvailable={isViewChangeAvailable}
                       onResolveConflict={handleResolveConflict}

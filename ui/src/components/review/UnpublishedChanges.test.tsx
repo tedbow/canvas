@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
     locationSearch: '',
     locationHash: '',
     conflictUxEnabled: true,
+    workflowsEnabled: true,
     invalidateBrandKitTags: vi.fn(),
     invalidateContentTags: vi.fn(),
     invalidateLayoutTags: vi.fn(),
@@ -112,7 +113,7 @@ vi.mock('@/features/conflict/conflictUtils', () => ({
 
 vi.mock('@/components/workspaces/utils', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  isWorkspaceWorkflowsEnabled: () => true,
+  isWorkspaceWorkflowsEnabled: () => mocks.workflowsEnabled,
 }));
 
 vi.mock('@/services/brandKit', () => ({
@@ -209,6 +210,7 @@ describe('UnpublishedChanges', () => {
     mocks.locationSearch = '';
     mocks.locationHash = '';
     mocks.conflictUxEnabled = true;
+    mocks.workflowsEnabled = true;
     mocks.workspacesData = { data: [], activeWorkspaceId: null };
     vi.stubGlobal('location', { ...window.location, reload: mocks.reload });
     mocks.publishUnwrap.mockRejectedValue({ status: 409 });
@@ -350,6 +352,39 @@ describe('UnpublishedChanges', () => {
     expect(mocks.invalidatePageDataFormTags).toHaveBeenCalledWith([
       { type: 'PageDataForm', id: 'FORM' },
     ]);
+  });
+
+  it('publishes only the selected changes', async () => {
+    mocks.workflowsEnabled = false;
+    mocks.publishUnwrap.mockResolvedValue({ message: 'ok' });
+    render(<UnpublishedChanges />);
+
+    await act(async () => {
+      await mocks.publishReviewProps.onPublishClick([
+        mocks.publishReviewProps.changes[0],
+      ]);
+    });
+    expect(mocks.publishAllChanges).toHaveBeenLastCalledWith([
+      'canvas_page:1:en',
+    ]);
+
+    // Without a selection the request is for the whole workspace.
+    await act(async () => {
+      await mocks.publishReviewProps.onPublishClick();
+    });
+    expect(mocks.publishAllChanges).toHaveBeenLastCalledWith();
+  });
+
+  it('publishes the whole workspace when the workflows module reviews it', async () => {
+    mocks.publishUnwrap.mockResolvedValue({ message: 'ok' });
+    render(<UnpublishedChanges />);
+
+    await act(async () => {
+      await mocks.publishReviewProps.onPublishClick([
+        mocks.publishReviewProps.changes[0],
+      ]);
+    });
+    expect(mocks.publishAllChanges).toHaveBeenLastCalledWith();
   });
 
   describe('refused review requests', () => {

@@ -14,12 +14,21 @@ import {
   Text,
 } from '@radix-ui/themes';
 
+import { isWorkspaceWorkflowsEnabled } from '@/components/workspaces/utils';
+
 import type { ReactNode } from 'react';
 import type { PageVersionSelection } from '@/features/versionComparison/PageVersionComparisonView';
 
 import styles from '@/features/versionComparison/VersionComparisonPage.module.css';
 
 const REVIEW_COMPLETE_LABEL = 'All changes reviewed';
+
+// Publishing sends the changes kept for publishing. A workspace the workflows
+// module reviews is published as a whole.
+const getPublishLabel = (): string =>
+  isWorkspaceWorkflowsEnabled()
+    ? 'Publish all changes'
+    : 'Publish selected changes';
 
 export interface ReviewChangesViewProps {
   label: string;
@@ -184,7 +193,7 @@ const ReviewFooter = ({
   onApplyVersionSelection: () => void;
 }) => {
   const actionText =
-    selectedVersion === 'published' ? 'Discard changes' : 'Publish all changes';
+    selectedVersion === 'published' ? 'Discard changes' : getPublishLabel();
   const isActionDisabled =
     isApplyingSelection ||
     !selectedVersion ||
@@ -203,7 +212,9 @@ const ReviewFooter = ({
               checked={isSelectedForPublishing}
               onCheckedChange={onSelectedForPublishingChange}
             />
-            Keep new version
+            {isWorkspaceWorkflowsEnabled()
+              ? 'Keep new version'
+              : 'Selected for publishing'}
           </Flex>
         </Text>
       </Flex>
@@ -295,7 +306,7 @@ export const ReviewCompleteState = ({
           onClick={onPublish}
           disabled={isPublishing || selectedCount === 0}
         >
-          Publish all changes
+          {getPublishLabel()}
           <Spinner loading={isPublishing} />
         </Button>
         <Button variant="outline" onClick={onClose}>

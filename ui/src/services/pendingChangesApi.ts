@@ -41,11 +41,14 @@ interface SuccessResponse {
   message: string;
 }
 
-// What the editor reviewed, for the server to confirm before publishing. Both
-// fields are required by the server; a request without them is a 400.
+// What the editor reviewed, for the server to confirm before publishing. The
+// workspace and the pending changes are required by the server; a request
+// without them is a 400. With a selection, only the pending changes it names
+// are published; without one, the whole workspace is.
 interface PublishAllRequest {
   workspace: string | null;
   pendingChanges: Record<string, string>;
+  selection?: string[];
 }
 
 export interface ApiErrorEntry {
@@ -173,15 +176,18 @@ export const pendingChangesApi = createApi({
     }),
     publishAllPendingChanges: builder.mutation<
       SuccessResponse | ErrorResponse,
-      void
+      // The pointers of the pending changes to publish; none publishes the
+      // entire active workspace.
+      string[] | void
     >({
-      // Publish the entire active workspace in one atomic request.
+      // Publish the entire active workspace, or the selected pending changes,
+      // in one atomic request.
       // We send a snapshot of the current workspace ID and a hash of
       // all pending changes. The server will reject the request if
-      // another browser tab modified the workspace or change list
-      // since this view was loaded.
+      // another browser tab modified the workspace or the changes being
+      // published since this view was loaded.
       queryFn: async (
-        _arg,
+        selection,
         { dispatch, getState },
         _extraOptions,
         fetchWithBaseQuery,
@@ -225,6 +231,7 @@ export const pendingChangesApi = createApi({
               change.data_hash,
             ]),
           ),
+          ...(selection ? { selection } : {}),
         };
         const result = await fetchWithBaseQuery({
           url: `/canvas/api/v0/auto-saves/publish`,
@@ -235,7 +242,7 @@ export const pendingChangesApi = createApi({
           ? { error: result.error as FetchBaseQueryError }
           : { data: result.data as SuccessResponse | ErrorResponse };
       },
-      async onQueryStarted(_, { dispatch, getState, queryFulfilled }) {
+      async onQueryStarted(selection, { dispatch, getState, queryFulfilled }) {
         // Snapshot so a refused publish can restore the pending changes below.
         const pendingChangesBeforePublish =
           pendingChangesApi.endpoints.getAllPendingChanges.select(undefined)(
@@ -244,19 +251,27 @@ export const pendingChangesApi = createApi({
         try {
           await queryFulfilled;
 
-          // The whole workspace was published: the cached list, which the
-          // request may have reloaded, holds what that was.
-          const published =
+          // The cached list, which the request may have reloaded, holds what
+          // was published: all of it, or the selected changes.
+          const pending =
             pendingChangesApi.endpoints.getAllPendingChanges.select(undefined)(
               getState() as any,
             ).data ?? {};
+          const published = selection
+            ? Object.fromEntries(
+                Object.entries(pending).filter(([pointer]) =>
+                  selection.includes(pointer),
+                ),
+              )
+            : pending;
           dispatch(
             pendingChangesApi.util.updateQueryData(
               'getAllPendingChanges',
               undefined,
               (draft) => {
-                // A successful publish clears every pending change.
-                Object.keys(draft).forEach((key) => {
+                // A successful publish clears the pending changes it
+                // published.
+                Object.keys(published).forEach((key) => {
                   delete draft[key];
                 });
                 return draft;

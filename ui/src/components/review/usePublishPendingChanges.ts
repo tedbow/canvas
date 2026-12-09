@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 
 import { useAppDispatch } from '@/app/hooks';
+import { isWorkspaceWorkflowsEnabled } from '@/components/workspaces/utils';
 import { setUpdatePreview } from '@/features/layout/layoutModelSlice';
 import { setInitialPageData } from '@/features/pageData/pageDataSlice';
 import { brandKitApi } from '@/services/brandKit';
@@ -45,8 +46,15 @@ export const usePublishPendingChanges = ({
   const [publishAllChanges, publishState] =
     usePublishAllPendingChangesMutation();
 
+  // Publishes the given changes and leaves the others pending in the
+  // workspace. With `wholeWorkspace`, or when the workflows module reviews
+  // workspaces as a whole, the request publishes the whole workspace and the
+  // given changes only scope the cache cleanup.
   const publishPendingChanges = useCallback(
-    async (selectedChanges: UnpublishedChange[]): Promise<boolean> => {
+    async (
+      selectedChanges: UnpublishedChange[],
+      wholeWorkspace: boolean = false,
+    ): Promise<boolean> => {
       if (!selectedChanges?.length) {
         return false;
       }
@@ -65,9 +73,11 @@ export const usePublishPendingChanges = ({
         .map((change) => String(change.entity_id));
 
       try {
-        // The request takes no selection; $selectedChanges only scopes the
-        // cache cleanup below.
-        await publishAllChanges().unwrap();
+        await (
+          wholeWorkspace || isWorkspaceWorkflowsEnabled()
+            ? publishAllChanges()
+            : publishAllChanges(Object.keys(changesToPublish))
+        ).unwrap();
       } catch {
         // Error state is handled in pendingChangesApi.publishAllPendingChanges.
         return false;

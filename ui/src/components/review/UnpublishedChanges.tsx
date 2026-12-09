@@ -184,10 +184,14 @@ const UnpublishedChanges = () => {
     onOpenChangeHandler,
   ]);
 
-  const onPublishClick = async () => {
-    // Publishing covers the whole workspace, so every pending change counts
-    // as published for the hook's cleanup.
-    await publishPendingChanges(unpublishedChanges);
+  const onPublishClick = async (selectedChanges?: UnpublishedChange[]) => {
+    if (selectedChanges) {
+      await publishPendingChanges(selectedChanges);
+      return;
+    }
+    // Publishing the whole workspace: every pending change counts as
+    // published for the hook's cleanup.
+    await publishPendingChanges(unpublishedChanges, true);
   };
 
   // Runs a review request and explains a refusal in the panel. Resolves to

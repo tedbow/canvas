@@ -93,7 +93,9 @@ const setStagingWorkspace = (id: string) => {
 const publish = async () => {
   const user = userEvent.setup();
   renderReviewPage();
-  await user.click(screen.getByRole('button', { name: 'Publish all changes' }));
+  await user.click(
+    screen.getByRole('button', { name: 'Publish selected changes' }),
+  );
 };
 
 describe('ReviewChangesPage workspace handling after publishing', () => {
@@ -119,6 +121,10 @@ describe('ReviewChangesPage workspace handling after publishing', () => {
       await publish();
 
       expect(await screen.findByText('Editor')).toBeInTheDocument();
+      // Only the reviewed page that was kept for publishing is published.
+      expect(mocks.publishAllChanges).toHaveBeenCalledWith([
+        'canvas_page:1:en',
+      ]);
       expect(mocks.reload).not.toHaveBeenCalled();
       expect(mocks.invalidateWorkspacesTags).toHaveBeenCalledWith([
         'Workspaces',
