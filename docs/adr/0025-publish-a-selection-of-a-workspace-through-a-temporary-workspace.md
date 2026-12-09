@@ -2,7 +2,7 @@
 
 Date: 2026-12-09
 
-Issue: <https://git.drupalcode.org/project/canvas/-/work_items/3592187>
+Issue: <https://git.drupalcode.org/project/canvas/-/work_items/3592519>
 
 **Also see the [diagram](../diagrams/workspace-autosave.md).**
 
