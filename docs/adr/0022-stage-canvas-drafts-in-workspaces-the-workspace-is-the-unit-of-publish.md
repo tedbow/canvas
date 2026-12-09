@@ -264,6 +264,8 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
 
 1. **BREAKING: no per-item publish.** You publish the whole workspace. One
    invalid item blocks it with grouped per-item violations.
+   [ADR 25](0025-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)
+   adds the publish of a selection, in the Canvas UI only.
 2. Drafts are real entities: standard storage, revisions, cache tags,
    authorship, and visibility to other modules, read through core
    negotiation.

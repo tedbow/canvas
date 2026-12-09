@@ -15,7 +15,10 @@ is the unit of review and publish: `CanvasWorkspacePublisher` calls core
 and Canvas's pre-publish subscriber validates every pending change and saves
 the config fallback drafts to Live before core promotes anything. It saves them only inside that transaction,
 which rolls them back when the publish fails later; a publish from any other
-surface is refused while the workspace holds config drafts. A content draft
+surface is refused while the workspace holds config drafts. The Canvas API can
+also publish a selection of the pending changes: the publisher moves them to a
+temporary workspace and publishes that one (see
+[ADR 0025](../adr/0025-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)). A content draft
 the storage layer rejected blocks the publish until it is re-saved or
 discarded.
 
@@ -85,7 +88,7 @@ flowchart TB
     asm --> wsa
     wsa -- "content entity" --> ws
     wsa -- "config entity, or the storage<br>layer rejected the write" --> fallback
-    autoSaveCtl == "publish the whole workspace" ==> publisher
+    autoSaveCtl == "publish the whole workspace,<br>or a selection through a<br>temporary workspace" ==> publisher
     publisher --> gate
     gate == "core promotes every tracked<br>revision" ==> live
     asm -. "hash baselines loaded<br>outside the workspace" .-> live
@@ -102,7 +105,18 @@ gates: Canvas's validation, and — with the optional `canvas_workflows`
 sub-module — a review-required workspace must sit in an approved-for-publishing
 workflow state. Only a publish through `CanvasWorkspacePublisher` saves config
 drafts to Live; the other surfaces publish a workspace with config drafts not
-at all. Discard clears staging per translation group, and dependent staged
+at all.
+
+Publishing a selection: in one transaction, `CanvasWorkspacePublisher` creates
+a temporary workspace (provider `canvas_temp`, never listed and not
+viewable), `WorkspaceAutoSave::moveDrafts()` moves the selected drafts into it
+(tracked revisions with their translations and dependent entities, fallback
+rows, draft markers and stored violations), core publishes it through the same
+gates, and the temporary workspace is deleted. The gates then apply to the
+selection only. A failure rolls everything back and the source workspace keeps
+every draft. Not available with the `canvas_workflows` sub-module.
+
+Discard clears staging per translation group, and dependent staged
 entities such as URL aliases follow their host through both.
 
 Core's `EntityWorkspaceConflict` lock applies as is: an entity with a draft
