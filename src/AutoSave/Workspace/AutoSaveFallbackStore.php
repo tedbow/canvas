@@ -141,6 +141,33 @@ final class AutoSaveFallbackStore {
   }
 
   /**
+   * Moves a target's draft and metadata rows to another workspace.
+   *
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
+   */
+  public function moveTarget(string $source_workspace_id, string $target_workspace_id, string $key): void {
+    foreach ([$this->drafts(...), $this->metadata(...)] as $collection) {
+      $source = $collection($source_workspace_id);
+      if ($source->has($key)) {
+        $collection($target_workspace_id)->set($key, $source->get($key));
+        $source->delete($key);
+      }
+    }
+  }
+
+  /**
+   * The keys of every draft and metadata row of one workspace.
+   *
+   * @return list<string>
+   */
+  public function targetKeys(string $workspace_id): array {
+    return \array_values(\array_unique(\array_map(\strval(...), [
+      ...\array_keys($this->drafts($workspace_id)->getAll()),
+      ...\array_keys($this->metadata($workspace_id)->getAll()),
+    ])));
+  }
+
+  /**
    * Removes every row of one workspace.
    */
   public function deleteWorkspace(string $workspace_id): void {

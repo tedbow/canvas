@@ -1410,13 +1410,28 @@ final class WorkspaceAutoSave {
    * Otherwise they linger tracked and locked with no owner.
    */
   private function discardDependentStagedEntities(ContentEntityInterface $entity, string $workspace_id): void {
+    foreach ($this->getDependentStagedEntityIds($entity, $workspace_id) as $dependent_type_id => $dependent_ids) {
+      foreach ($dependent_ids as $dependent_id) {
+        $this->discardTrackedRevisions($dependent_type_id, $dependent_id, $workspace_id);
+      }
+    }
+  }
+
+  /**
+   * The staged dependent entities (e.g. path aliases) of a host item.
+   *
+   * @return array<string, list<string>>
+   *   The entity IDs, keyed by entity type ID.
+   */
+  private function getDependentStagedEntityIds(ContentEntityInterface $entity, string $workspace_id): array {
     try {
       $host_path = '/' . $entity->toUrl()->getInternalPath();
     }
     catch (\Exception) {
       // Entities without a canonical route cannot have aliases.
-      return;
+      return [];
     }
+    $ids = [];
     foreach (self::DEPENDENT_ENTITY_TYPE_IDS as $dependent_type_id) {
       if (!$this->entityTypeManager->hasDefinition($dependent_type_id)) {
         continue;
@@ -1429,10 +1444,11 @@ final class WorkspaceAutoSave {
       foreach ($tracked[$dependent_type_id] ?? [] as $revision_id => $dependent_id) {
         $dependent = $storage->loadRevision($revision_id);
         if ($dependent instanceof ContentEntityInterface && $dependent->hasField('path') && $dependent->get('path')->value === $host_path) {
-          $this->discardTrackedRevisions($dependent_type_id, (string) $dependent_id, $workspace_id);
+          $ids[$dependent_type_id][(string) $dependent_id] = (string) $dependent_id;
         }
       }
     }
+    return \array_map(\array_values(...), $ids);
   }
 
   /**
@@ -1563,6 +1579,145 @@ final class WorkspaceAutoSave {
     }
     $this->cacheTagsInvalidator->invalidateTags([AutoSaveManager::CACHE_TAG]);
     $this->cache->delete(AutoSaveManager::getAutoSaveKey($entity));
+  }
+
+  /**
+   * Moves pending changes from one workspace to another.
+   *
+   * Core publishes a workspace whole, so a selection is published from a
+   * temporary workspace that holds nothing else. Everything Canvas keeps for a
+   * pending change moves with it:
+   * - Content: the tracked revisions of the entity, so every translation, and
+   *   its staged dependents (e.g. the path alias).
+   * - Config: the fallback draft, its marker and the drafts of its staged
+   *   translations, which form one lock group with it.
+   * - The metadata row, the stored form violations and the stored component
+   *   instance form violations.
+   *
+   * Both workspaces must be top-level and without sub-workspaces. The caller
+   * provides the transaction: a failed move must not leave a pending change
+   * split between two workspaces.
+   *
+   * @param string $source_workspace_id
+   *   The workspace that holds the pending changes.
+   * @param string $target_workspace_id
+   *   The workspace to move them to.
+   * @param list<string> $auto_save_keys
+   *   The auto-save keys of the pending changes to move, as the pending list
+   *   of the source workspace keys them.
+   *
+   * @throws \InvalidArgumentException
+   *   When a key is not in the pending list of the source workspace.
+   *
+   * @see ::getAllList()
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   * @see \Drupal\workspaces\WorkspaceTrackerInterface::moveTrackedEntities()
+   */
+  public function moveDrafts(string $source_workspace_id, string $target_workspace_id, array $auto_save_keys): void {
+    $list = $this->getAllList($source_workspace_id);
+    $prefix_length = \strlen($source_workspace_id) + 1;
+    $store_keys = $this->store->targetKeys($source_workspace_id);
+    // The entity IDs core tracks, keyed by entity type ID.
+    $tracked_ids = [];
+    // The fallback store keys to move.
+    $target_keys = [];
+    // The data of every moved draft, to find its component instances in.
+    $moved_data = [];
+    foreach ($auto_save_keys as $auto_save_key) {
+      $entry = $list[$auto_save_key] ?? throw new \InvalidArgumentException(\sprintf('"%s" is not a pending change of the "%s" workspace.', $auto_save_key, $source_workspace_id));
+      $entity_type_id = (string) $entry['entity_type'];
+      $entity_id = (string) $entry['entity_id'];
+      $entity_type = $this->entityTypeManager->getDefinition($entity_type_id);
+      if ($entity_type->entityClassImplements(ContentEntityInterface::class)) {
+        $tracked_ids[$entity_type_id][$entity_id] = $entity_id;
+        // One revision holds every translation, so they all move.
+        $translation_prefix = $entity_type_id . ':' . $entity_id . ':';
+        foreach ($list as $key => $sibling) {
+          if (\str_starts_with(\substr($key, $prefix_length), $translation_prefix)) {
+            $moved_data[] = $sibling['data'];
+          }
+        }
+        \array_push($target_keys, ...\array_filter($store_keys, static fn (string $key): bool => \str_starts_with($key, $translation_prefix)));
+        $staged = $this->loadLatestTrackedRevision($source_workspace_id, $entity_type_id, $entity_id);
+        if ($staged !== NULL) {
+          foreach ($this->getDependentStagedEntityIds($staged, $source_workspace_id) as $dependent_type_id => $dependent_ids) {
+            foreach ($dependent_ids as $dependent_id) {
+              $tracked_ids[$dependent_type_id][$dependent_id] = $dependent_id;
+            }
+          }
+        }
+        continue;
+      }
+      $base_key = $entity_type_id . ':' . $entity_id;
+      $target_keys[] = $base_key;
+      $moved_data[] = $entry['data'];
+      // The staged translations of a config entity move with it.
+      // @see ::getFallbackDraftOwningWorkspaceId()
+      if ($entity_type instanceof ConfigEntityTypeInterface) {
+        $config_name = $entity_type->getConfigPrefix() . '.' . $entity_id;
+        foreach (\array_keys($this->languageManager->getLanguages()) as $langcode) {
+          $override_key = StagedLanguageConfigOverride::ENTITY_TYPE_ID . ':' . $langcode . '.' . $config_name;
+          if (\in_array($override_key, $store_keys, TRUE)) {
+            $target_keys[] = $override_key;
+          }
+        }
+      }
+      foreach ($this->markers->retarget($source_workspace_id, $target_workspace_id, $base_key) as $marker_id) {
+        $tracked_ids[AutoSaveDraftMarker::ENTITY_TYPE_ID][$marker_id] = $marker_id;
+      }
+    }
+
+    foreach ($tracked_ids as $entity_type_id => $entity_ids) {
+      $this->workspaceAssociation()->moveTrackedEntities($source_workspace_id, $target_workspace_id, $entity_type_id, \array_values($entity_ids));
+    }
+    $target_keys = \array_unique($target_keys);
+    foreach ($target_keys as $target_key) {
+      $this->store->moveTarget($source_workspace_id, $target_workspace_id, $target_key);
+    }
+
+    // Stored violations are keyed by workspace.
+    // @see \Drupal\canvas\AutoSave\AutoSaveManager::getAutoSaveKey()
+    // @see \Drupal\canvas\AutoSave\AutoSaveManager::componentInstanceViolationsKey()
+    $component_uuids = [];
+    \array_walk_recursive($moved_data, static function (mixed $value, int|string $key) use (&$component_uuids): void {
+      if ($key === 'uuid' && \is_string($value)) {
+        $component_uuids[] = $value;
+      }
+    });
+    $rekey = function (string $collection, array $suffixes) use ($source_workspace_id, $target_workspace_id): void {
+      $store = $this->keyValueFactory->get($collection);
+      foreach (\array_unique($suffixes) as $suffix) {
+        $source_key = $source_workspace_id . ':' . $suffix;
+        if ($store->has($source_key)) {
+          $store->set($target_workspace_id . ':' . $suffix, $store->get($source_key));
+          $store->delete($source_key);
+        }
+      }
+    };
+    $rekey(AutoSaveManager::FORM_VIOLATIONS_STORE, \array_map(
+      static fn (string $key): string => \substr($key, $prefix_length),
+      \array_filter(\array_keys($list), static function (string $key) use ($tracked_ids, $target_keys, $list, $prefix_length): bool {
+        $entry = $list[$key];
+        return isset($tracked_ids[$entry['entity_type']][(string) $entry['entity_id']]) || \in_array(\substr($key, $prefix_length), $target_keys, TRUE);
+      }),
+    ));
+    $rekey(AutoSaveManager::COMPONENT_INSTANCE_FORM_VIOLATIONS_STORE, $component_uuids);
+
+    $this->cacheTagsInvalidator->invalidateTags([AutoSaveManager::CACHE_TAG]);
+    $this->cache->deleteAll();
+  }
+
+  /**
+   * The newest revision of an entity that a workspace tracks, if any.
+   */
+  private function loadLatestTrackedRevision(string $workspace_id, string $entity_type_id, string $entity_id): ?ContentEntityInterface {
+    $storage = $this->entityTypeManager->getStorage($entity_type_id);
+    $revision_ids = \array_keys($this->workspaceAssociation()->getTrackedEntities($workspace_id, $entity_type_id, [$entity_id])[$entity_type_id] ?? []);
+    if ($revision_ids === [] || !$storage instanceof RevisionableStorageInterface) {
+      return NULL;
+    }
+    $revision = $storage->loadRevision(\max($revision_ids));
+    return $revision instanceof ContentEntityInterface ? $revision : NULL;
   }
 
   /**

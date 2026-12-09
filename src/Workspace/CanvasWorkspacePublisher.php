@@ -6,16 +6,20 @@ namespace Drupal\canvas\Workspace;
 
 use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
+use Drupal\Core\Cache\MemoryCache\MemoryCacheInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\workspaces\WorkspaceAccessException;
 use Drupal\workspaces\WorkspaceInterface;
 use Drupal\workspaces\WorkspaceManagerInterface;
+use Drupal\workspaces\WorkspaceTrackerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
 /**
  * Publishes a workspace through core workspace publish, atomically.
+ *
+ * Either the whole workspace, or a selection of its pending changes.
  *
  * Core's transaction only covers promoting revisions. This wraps the whole
  * publish, including the pre-publish subscribers that apply staged config,
@@ -33,7 +37,7 @@ final class CanvasWorkspacePublisher {
   use OptionalWorkspaceManagerTrait;
 
   /**
-   * Whether ::publish() is running, with its transaction open.
+   * Whether a publish is running, with its transaction open.
    */
   private bool $transactionActive = FALSE;
 
@@ -46,6 +50,11 @@ final class CanvasWorkspacePublisher {
     // NULL while a 1.x site has not yet run canvas_update_11201().
     #[Autowire(service: 'workspaces.manager')]
     private readonly ?WorkspaceManagerInterface $workspaceManager,
+    // NULL while a 1.x site has not yet run canvas_update_11201().
+    #[Autowire(service: 'workspaces.tracker')]
+    private readonly ?WorkspaceTrackerInterface $workspaceTracker,
+    #[Autowire(service: 'entity.memory_cache')]
+    private readonly MemoryCacheInterface $entityMemoryCache,
   ) {}
 
   /**
@@ -76,33 +85,145 @@ final class CanvasWorkspacePublisher {
    * @see \Drupal\canvas\EventSubscriber\AutoSave\AutoSaveWorkspacePublishSubscriber::validateStagedConfigTranslations()
    */
   public function publish(string $workspace_id): int {
+    $workspace = $this->loadPublishableWorkspace($workspace_id);
+    // Publish access is checked above, not by view access to the workspace: a
+    // publisher need not be in Main.
+    return $this->runInTransaction($workspace_id, fn (): int => $this->workspaceAutoSave->executeInWorkspaceUnchecked($workspace_id, function () use ($workspace): int {
+      // @todo Workspaces MR 22: count what the pending list shows once it decides how translations are listed; this counts every row, including non-default translations the list hides. https://git.drupalcode.org/project/canvas/-/work_items/3592309
+      $count = \count($this->autoSaveManager->getAllAutoSaveList(with_entities: FALSE, with_conflicts: FALSE));
+      $workspace->publish();
+      return $count;
+    }));
+  }
+
+  /**
+   * Publishes a selection of the pending changes of a workspace.
+   *
+   * Core publishes a workspace whole. The selection is moved to a temporary
+   * workspace, which is published as a whole and deleted, in one database
+   * transaction. Every publish subscriber then sees a workspace that holds
+   * exactly the selection: only the selected changes are validated, promoted
+   * and cleaned up, and the other pending changes stay in their workspace. A
+   * failure rolls everything back, the move included.
+   *
+   * Access is checked as in ::publish(), on the workspace the selection is
+   * in. No user has access to the temporary workspace.
+   *
+   * @param string $workspace_id
+   *   The workspace that holds the pending changes.
+   * @param list<string> $auto_save_keys
+   *   The auto-save keys of the pending changes to publish, as the pending
+   *   list of the workspace keys them. A content entity publishes with every
+   *   translation, and a config entity with its staged translations.
+   *
+   * @return int
+   *   The number of selected pending changes published.
+   *
+   * @throws \Drupal\workspaces\WorkspaceAccessException
+   *   When the current user may not publish the workspace.
+   * @throws \InvalidArgumentException
+   *   When a key is not a pending change of the workspace.
+   * @throws \Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException
+   *   When a selected item fails validation. Its violations name the item by
+   *   the auto-save key it has in the temporary workspace.
+   * @throws \Drupal\workspaces\WorkspacePublishException
+   *   When core or a pre-publish subscriber refuses the publish.
+   * @throws \Exception
+   *   Anything thrown by the entity saves and hooks publishing runs.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
+   * @see ::toSourceAutoSaveKey()
+   */
+  public function publishSelected(string $workspace_id, array $auto_save_keys): int {
+    $workspace = $this->loadPublishableWorkspace($workspace_id);
+    $storage = $this->entityTypeManager->getStorage('workspace');
+    $temporary_id = CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . \bin2hex(\random_bytes(8));
+    try {
+      return $this->runInTransaction($workspace_id, function () use ($workspace, $storage, $temporary_id, $auto_save_keys): int {
+        $temporary = $storage->create([
+          'id' => $temporary_id,
+          'label' => \sprintf('Selection of %s', $workspace->label()),
+          'provider' => CanvasTempWorkspaceProvider::ID,
+        ]);
+        \assert($temporary instanceof WorkspaceInterface);
+        $temporary->save();
+        $this->workspaceAutoSave->moveDrafts((string) $workspace->id(), $temporary_id, $auto_save_keys);
+        $this->workspaceAutoSave->executeInWorkspaceUnchecked($temporary_id, static fn () => $temporary->publish());
+        $storage->delete([$temporary]);
+        return \count($auto_save_keys);
+      });
+    }
+    catch (\Throwable $e) {
+      // The rollback removed the temporary workspace and undid the move in
+      // the database. Nothing in memory may still name it.
+      $this->entityMemoryCache->deleteAll();
+      // Core's tracker keeps what each workspace tracks for the rest of the
+      // process; deleting resets that, and the workspace tracks nothing now.
+      $this->workspaceTracker?->deleteTrackedEntities($temporary_id);
+      throw $e;
+    }
+  }
+
+  /**
+   * The auto-save key a pending change had before a selective publish.
+   *
+   * A selective publish validates the selection in a temporary workspace, so
+   * a violation it reports names that workspace in its property path.
+   *
+   * @param string $auto_save_key
+   *   An auto-save key, or any string that starts with one.
+   * @param string $workspace_id
+   *   The workspace the selection was in.
+   *
+   * @return string
+   *   The key in that workspace, or the unchanged string when it does not
+   *   name a temporary workspace.
+   *
+   * @see ::publishSelected()
+   */
+  public static function toSourceAutoSaveKey(string $auto_save_key, string $workspace_id): string {
+    return (string) \preg_replace('/\b' . \preg_quote(CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX, '/') . '[0-9a-f]+:/', $workspace_id . ':', $auto_save_key);
+  }
+
+  /**
+   * Loads a workspace the current user may publish.
+   *
+   * @throws \Drupal\workspaces\WorkspaceAccessException
+   */
+  private function loadPublishableWorkspace(string $workspace_id): WorkspaceInterface {
     $workspace = $this->entityTypeManager->getStorage('workspace')->load($workspace_id);
     \assert($workspace instanceof WorkspaceInterface);
     if (!$workspace->access('publish', $this->currentUser)) {
       throw new WorkspaceAccessException(\sprintf('You do not have permission to publish the "%s" workspace.', $workspace_id));
     }
+    return $workspace;
+  }
 
+  /**
+   * Runs a publish in one database transaction.
+   *
+   * @param string $workspace_id
+   *   The workspace the publish is for.
+   * @param callable(): int $publish
+   *   Publishes and returns the number of pending changes published.
+   */
+  private function runInTransaction(string $workspace_id, callable $publish): int {
     $wm = $this->workspaceManager();
     $previous_workspace = $wm->getActiveWorkspace();
     $transaction = $this->database->startTransaction();
     $this->transactionActive = TRUE;
     try {
-      // Publish access is checked above, not by view access to the workspace: a
-      // publisher need not be in Main.
-      $published_count = $this->workspaceAutoSave->executeInWorkspaceUnchecked($workspace_id, function () use ($workspace): int {
-        // @todo Workspaces MR 22: count what the pending list shows once it decides how translations are listed; this counts every row, including non-default translations the list hides. https://git.drupalcode.org/project/canvas/-/work_items/3592309
-        $count = \count($this->autoSaveManager->getAllAutoSaveList(with_entities: FALSE, with_conflicts: FALSE));
-        $workspace->publish();
-        return $count;
-      });
+      $published_count = $publish();
       $transaction->commitOrRelease();
     }
     catch (\Throwable $e) {
       $transaction->rollBack();
       // Core only switches back after the callback returns, so a refused
-      // publish from Live or another workspace would leave this one active.
+      // publish from Live or another workspace would leave the published
+      // workspace active.
       // @see \Drupal\workspaces\WorkspaceManager::executeInWorkspace()
-      if ($wm->getActiveWorkspace()?->id() === $workspace_id && $previous_workspace?->id() !== $workspace_id) {
+      if ($wm->getActiveWorkspace()?->id() !== $previous_workspace?->id()) {
         $previous_workspace === NULL ? $wm->switchToLive() : $wm->setActiveWorkspace($previous_workspace);
       }
       throw $e;

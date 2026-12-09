@@ -33,6 +33,7 @@ use Drupal\canvas\Health\Doctor;
 use Drupal\canvas\Health\HealthCheck;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\canvas\Plugin\Validation\Constraint\AutoSaveEntityConflictConstraint;
+use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\canvas\Workspace\CanvasWorkspacePublisher;
 use Drupal\canvas\Workspace\WorkspaceNormalizer;
 use Drupal\Core\Config\ConfigFactoryInterface;
@@ -140,6 +141,16 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     // @see ::testRefusedPublishRollsBackStagedConfig()
     $container->getDefinition(AutoSaveFallbackStore::class)
       ->setArgument('$keyValueFactory', new Reference('keyvalue.database'));
+    // The same for the stored form violations, which a selective publish
+    // moves to its temporary workspace. Only for the test of that: the other
+    // tests read them from the default, in-memory, key-value factory.
+    // @see ::testPublishSelectedValidatesOnlyTheSelection()
+    if ($this->name() === 'testPublishSelectedValidatesOnlyTheSelection') {
+      $container->getDefinition(WorkspaceAutoSave::class)
+        ->setArgument('$keyValueFactory', new Reference('keyvalue.database'));
+      $container->getDefinition(AutoSaveManager::class)
+        ->setArgument('$keyValueFactory', new Reference('keyvalue.database'));
+    }
   }
 
   /**
@@ -3706,6 +3717,254 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertSame([], $this->markerIds('campaign'));
     self::assertSame(0, $this->revisionCount(AutoSaveDraftMarker::ENTITY_TYPE_ID, $marker_ids[0]));
     self::assertSame([], $this->container->get(AutoSaveFallbackStore::class)->getAllDrafts('campaign'));
+  }
+
+  /**
+   * The auto-save keys of the pending changes of a workspace.
+   *
+   * @return list<string>
+   */
+  private function pendingKeys(string $workspace_id): array {
+    return \array_keys($this->container->get(WorkspaceAutoSave::class)->getAllList($workspace_id));
+  }
+
+  /**
+   * The name of an entity on Live.
+   */
+  private function liveName(EntityTestMulRevPub $entity): ?string {
+    $live = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub')->loadUnchanged((string) $entity->id());
+    self::assertInstanceOf(EntityTestMulRevPub::class, $live);
+    return $live->get('name')->value;
+  }
+
+  /**
+   * The IDs of the temporary workspaces of selective publishes.
+   *
+   * @return list<string>
+   */
+  private function temporaryWorkspaceIds(): array {
+    $ids = $this->container->get(EntityTypeManagerInterface::class)->getStorage('workspace')
+      ->getQuery()
+      ->accessCheck(FALSE)
+      ->condition('provider', CanvasTempWorkspaceProvider::ID)
+      ->execute();
+    return \array_values(\array_map('strval', $ids));
+  }
+
+  /**
+   * A selection of a workspace's pending changes publishes without the rest.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
+   */
+  #[TestWith([AutoSaveWorkspace::ID])]
+  #[TestWith(['campaign'])]
+  public function testPublishSelected(string $workspace_id): void {
+    if ($workspace_id !== AutoSaveWorkspace::ID) {
+      Workspace::create(['id' => $workspace_id, 'label' => 'Campaign'])->save();
+    }
+    $entity_type_manager = $this->container->get(EntityTypeManagerInterface::class);
+    $tracker = $this->container->get(WorkspaceTrackerInterface::class);
+    $selected = $this->stageContentDraft($workspace_id);
+    $unselected = $this->stageContentDraft($workspace_id);
+    $config_key = $this->stageValidConfigDraft($workspace_id);
+    $selected_key = "$workspace_id:entity_test_mulrevpub:{$selected->id()}:en";
+    $unselected_key = "$workspace_id:entity_test_mulrevpub:{$unselected->id()}:en";
+    self::assertSame([$selected_key, $unselected_key, "$workspace_id:$config_key"], $this->pendingKeys($workspace_id));
+    $marker_ids = $this->markerIds($workspace_id);
+    self::assertCount(1, $marker_ids);
+
+    // Only the selected content draft reaches Live.
+    self::assertSame(1, $this->canvasPublisher()->publishSelected($workspace_id, [$selected_key]));
+    $name = $this->liveName(...);
+    self::assertSame('campaign draft', $name($selected));
+    self::assertSame('live', $name($unselected));
+    $this->assertConfigDraftNotPublished($config_key, $workspace_id);
+    // The rest is still pending in its workspace, tracked and marked as
+    // before, and the temporary workspace is gone.
+    self::assertSame([$unselected_key, "$workspace_id:$config_key"], $this->pendingKeys($workspace_id));
+    self::assertSame(0, $this->trackedRevisionCount('entity_test_mulrevpub', (string) $selected->id(), $workspace_id));
+    self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', (string) $unselected->id(), $workspace_id));
+    self::assertSame([$workspace_id], $tracker->getEntityTrackingWorkspaceIds($unselected));
+    self::assertSame([], $tracker->getEntityTrackingWorkspaceIds($selected));
+    self::assertSame($marker_ids, $this->markerIds($workspace_id));
+    self::assertSame([], $this->temporaryWorkspaceIds());
+    self::assertNotNull(Workspace::load($workspace_id));
+
+    // Then only the config draft: its marker leaves with it.
+    self::assertSame(1, $this->canvasPublisher()->publishSelected($workspace_id, ["$workspace_id:$config_key"]));
+    $component = $entity_type_manager->getStorage(JavaScriptComponent::ENTITY_TYPE_ID)->loadUnchanged('hero');
+    self::assertInstanceOf(JavaScriptComponent::class, $component);
+    self::assertSame('console.log("draft")', $component->get('js')['original']);
+    self::assertSame('live', $name($unselected));
+    self::assertSame([$unselected_key], $this->pendingKeys($workspace_id));
+    self::assertSame([], $this->markerIds($workspace_id));
+    self::assertSame(0, $this->revisionCount(AutoSaveDraftMarker::ENTITY_TYPE_ID, $marker_ids[0]));
+    self::assertNull($this->container->get(AutoSaveFallbackStore::class)->getDraft($workspace_id, $config_key));
+    self::assertSame([], $this->temporaryWorkspaceIds());
+
+    // A key that is not pending is refused, and nothing is published.
+    try {
+      $this->canvasPublisher()->publishSelected($workspace_id, [$unselected_key, $selected_key]);
+      self::fail('A key that is not pending was published.');
+    }
+    catch (\InvalidArgumentException $e) {
+      self::assertSame(\sprintf('"%s" is not a pending change of the "%s" workspace.', $selected_key, $workspace_id), $e->getMessage());
+    }
+    self::assertSame('live', $name($unselected));
+    self::assertSame([$unselected_key], $this->pendingKeys($workspace_id));
+    self::assertSame([], $this->temporaryWorkspaceIds());
+
+    // The whole workspace still publishes as before.
+    self::assertSame(1, $this->canvasPublisher()->publish($workspace_id));
+    self::assertSame('campaign draft', $name($unselected));
+    self::assertSame([], $this->pendingKeys($workspace_id));
+  }
+
+  /**
+   * A selective publish validates only the selection, and fails as a whole.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::toSourceAutoSaveKey()
+   */
+  public function testPublishSelectedValidatesOnlyTheSelection(): void {
+    Workspace::create(['id' => 'campaign', 'label' => 'Campaign'])->save();
+    $manager = $this->autoSaveManager();
+    $workspace_manager = $this->container->get(WorkspaceManagerInterface::class);
+    $key_value = $this->container->get('keyvalue.database')->get(AutoSaveManager::FORM_VIOLATIONS_STORE);
+    $valid = $this->stageContentDraft('campaign');
+    // A draft whose form submission recorded a violation blocks a publish of
+    // the whole workspace.
+    $invalid = EntityTestMulRevPub::create(['name' => 'live', 'status' => TRUE]);
+    $invalid->save();
+    $workspace_manager->executeInWorkspace('campaign', static function () use ($manager, $invalid): void {
+      $draft = clone $invalid;
+      $draft->set('name', 'invalid draft');
+      $manager->saveEntityFormViolations($draft, new ConstraintViolationList([
+        new ConstraintViolation('There are no users matching "El Duderino".', NULL, [], NULL, 'name', 'El Duderino'),
+      ]));
+      $manager->saveEntity($draft);
+    });
+    $config_key = $this->stageValidConfigDraft('campaign');
+    $valid_key = "campaign:entity_test_mulrevpub:{$valid->id()}:en";
+    $invalid_key = "campaign:entity_test_mulrevpub:{$invalid->id()}:en";
+    $pending = [$valid_key, $invalid_key, "campaign:$config_key"];
+    self::assertSame($pending, $this->pendingKeys('campaign'));
+    self::assertTrue($key_value->has($invalid_key));
+    $marker_ids = $this->markerIds('campaign');
+    try {
+      $this->canvasPublisher()->publish('campaign');
+      self::fail('The invalid draft did not block the publish of the workspace.');
+    }
+    catch (WorkspacePublishValidationException) {
+    }
+
+    $assert_nothing_published = function () use ($valid, $invalid, $config_key, $pending, $marker_ids, $key_value, $invalid_key, $workspace_manager): void {
+      self::assertFalse($this->canvasPublisher()->isActiveTransaction());
+      self::assertFalse($workspace_manager->hasActiveWorkspace(), 'The session is back on Live.');
+      // A rollback restores the database only; kernel tests keep the config
+      // factory in memory.
+      $this->container->get(ConfigFactoryInterface::class)->reset();
+      $this->container->get('cache.config')->deleteAll();
+      self::assertSame('live', $this->liveName($valid));
+      self::assertSame('live', $this->liveName($invalid));
+      $this->assertConfigDraftNotPublished($config_key, 'campaign');
+      self::assertSame($pending, $this->pendingKeys('campaign'));
+      self::assertSame($marker_ids, $this->markerIds('campaign'));
+      self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', (string) $valid->id(), 'campaign'));
+      self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', (string) $invalid->id(), 'campaign'));
+      self::assertTrue($key_value->has($invalid_key), 'The stored violations are still those of the workspace.');
+      self::assertSame([], $this->temporaryWorkspaceIds());
+    };
+
+    // A selection that holds the invalid draft is refused as a whole. The
+    // violation names the temporary workspace the selection was validated in.
+    try {
+      $this->canvasPublisher()->publishSelected('campaign', [$valid_key, $invalid_key, "campaign:$config_key"]);
+      self::fail('The invalid draft did not block the selection.');
+    }
+    catch (WorkspacePublishValidationException $e) {
+      $violation_sets = $e->getViolationSets();
+      self::assertCount(1, $violation_sets);
+      self::assertSame('There are no users matching "El Duderino".', (string) $violation_sets[0]->get(0)->getMessage());
+    }
+    $assert_nothing_published();
+    self::assertSame('campaign:node:1:en', CanvasWorkspacePublisher::toSourceAutoSaveKey(CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . '0123456789abcdef:node:1:en', 'campaign'));
+    self::assertSame('The draft campaign:js_component:hero cannot be stored', CanvasWorkspacePublisher::toSourceAutoSaveKey('The draft ' . CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . '0123456789abcdef:js_component:hero cannot be stored', 'campaign'));
+    self::assertSame('campaign:node:1:en', CanvasWorkspacePublisher::toSourceAutoSaveKey('campaign:node:1:en', 'campaign'));
+
+    // So is a selection a pre-publish subscriber refuses.
+    $refuse = static function (WorkspacePrePublishEvent $event): void {
+      $event->stopPublishing();
+      $event->setPublishingStoppedReason('Refused by the test.');
+    };
+    $dispatcher = $this->container->get(EventDispatcherInterface::class);
+    $dispatcher->addListener(WorkspacePrePublishEvent::class, $refuse, -200);
+    try {
+      $this->canvasPublisher()->publishSelected('campaign', [$valid_key, "campaign:$config_key"]);
+      self::fail('The refused publish must throw.');
+    }
+    catch (WorkspacePublishException $e) {
+      self::assertSame('Refused by the test.', $e->getMessage());
+    }
+    $dispatcher->removeListener(WorkspacePrePublishEvent::class, $refuse);
+    $assert_nothing_published();
+
+    // Without the invalid draft, the selection publishes.
+    self::assertSame(2, $this->canvasPublisher()->publishSelected('campaign', [$valid_key, "campaign:$config_key"]));
+    self::assertSame('campaign draft', $this->liveName($valid));
+    self::assertSame('live', $this->liveName($invalid));
+    $component = $this->container->get(EntityTypeManagerInterface::class)->getStorage(JavaScriptComponent::ENTITY_TYPE_ID)->loadUnchanged('hero');
+    self::assertInstanceOf(JavaScriptComponent::class, $component);
+    self::assertSame('console.log("draft")', $component->get('js')['original']);
+    self::assertSame([$invalid_key], $this->pendingKeys('campaign'));
+    self::assertTrue($key_value->has($invalid_key));
+    self::assertSame([], $this->temporaryWorkspaceIds());
+  }
+
+  /**
+   * A selected content entity publishes with its translations and its alias.
+   *
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
+   */
+  public function testPublishSelectedContentWithTranslationAndAlias(): void {
+    ConfigurableLanguage::createFromLangcode('fr')->save();
+    $manager = $this->autoSaveManager();
+    $storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub');
+    $entity = EntityTestMulRevPub::create(['name' => 'english live', 'status' => TRUE]);
+    $entity->addTranslation('fr', ['name' => 'french live']);
+    $entity->save();
+    $en_draft = clone $entity;
+    $en_draft->set('name', 'english draft');
+    $manager->saveEntity($en_draft);
+    $fr_draft = (clone $manager->getEntityForLayoutEditing($entity))->getTranslation('fr');
+    $fr_draft->set('name', 'french draft');
+    $manager->saveEntity($fr_draft);
+    // The alias a host's path change stages, and the one of another host.
+    $other = $this->stageContentDraft(AutoSaveWorkspace::ID);
+    $this->container->get(WorkspaceManagerInterface::class)->executeInWorkspace(AutoSaveWorkspace::ID, static function () use ($entity, $other): void {
+      PathAlias::create(['path' => '/' . $entity->toUrl()->getInternalPath(), 'alias' => '/staged-alias'])->save();
+      PathAlias::create(['path' => '/' . $other->toUrl()->getInternalPath(), 'alias' => '/other-alias'])->save();
+    });
+    $en_key = AutoSaveWorkspace::ID . ":entity_test_mulrevpub:{$entity->id()}:en";
+    $fr_key = AutoSaveWorkspace::ID . ":entity_test_mulrevpub:{$entity->id()}:fr";
+    $other_key = AutoSaveWorkspace::ID . ":entity_test_mulrevpub:{$other->id()}:en";
+    self::assertSame([$en_key, $fr_key, $other_key], $this->pendingKeys(AutoSaveWorkspace::ID));
+
+    // The pending list shows the default translation only, so that is the
+    // key a client selects.
+    self::assertSame(1, $this->canvasPublisher()->publishSelected(AutoSaveWorkspace::ID, [$en_key]));
+    $live = $storage->loadUnchanged((string) $entity->id());
+    self::assertInstanceOf(EntityTestMulRevPub::class, $live);
+    self::assertSame('english draft', $live->get('name')->value);
+    self::assertSame('french draft', $live->getTranslation('fr')->get('name')->value);
+    self::assertSame(0, $this->trackedRevisionCount('path_alias', '1'), 'The alias is published with its host.');
+    self::assertSame(1, $this->trackedRevisionCount('path_alias', '2'), 'The alias of another host stays staged.');
+    self::assertSame([$other_key], $this->pendingKeys(AutoSaveWorkspace::ID));
+    $alias = PathAlias::load(1);
+    self::assertInstanceOf(PathAlias::class, $alias);
+    self::assertTrue($alias->isDefaultRevision());
+    self::assertSame('/staged-alias', $alias->getAlias());
   }
 
 }

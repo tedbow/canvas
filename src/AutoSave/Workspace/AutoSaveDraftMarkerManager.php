@@ -88,6 +88,35 @@ final class AutoSaveDraftMarkerManager {
   }
 
   /**
+   * Points the marker of one draft at another workspace.
+   *
+   * The caller moves the marker's tracking with the IDs returned: the marker
+   * is an entity core tracks in the workspace of its draft.
+   *
+   * @return list<string>
+   *   The IDs of the markers that now name the target workspace.
+   *
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
+   */
+  public function retarget(string $source_workspace_id, string $target_workspace_id, string $key): array {
+    $ids = $this->findIds($source_workspace_id, $key);
+    if ($ids === []) {
+      return [];
+    }
+    $storage = $this->storage();
+    $this->workspaceManager()->executeOutsideWorkspace(static function () use ($storage, $ids, $target_workspace_id): void {
+      foreach ($storage->loadMultiple($ids) as $marker) {
+        \assert($marker instanceof AutoSaveDraftMarker);
+        $marker->set('draft_workspace', $target_workspace_id);
+        $marker->setNewRevision(FALSE);
+        $marker->setSyncing(TRUE);
+        $marker->save();
+      }
+    });
+    return $ids;
+  }
+
+  /**
    * Deletes every marker of one workspace.
    */
   public function deleteWorkspace(string $workspace_id): void {
