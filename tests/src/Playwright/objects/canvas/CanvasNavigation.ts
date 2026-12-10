@@ -283,12 +283,27 @@ export function CanvasNavigationMixin<TBase extends Constructor<CanvasBase>>(
       await review
         .getByRole('button', { name: 'More publish options' })
         .click();
+      // A publish refetches the open layout for its new auto-save hashes. An
+      // edit sent before that response carries the old hashes and is refused
+      // as a conflict, so wait for the refetch. The code editor has no layout
+      // open and so no refetch.
+      const layoutRefetch = this.page.url().includes('/code-editor/')
+        ? null
+        : this.page
+            .waitForResponse(
+              (response) =>
+                response.request().method() === 'GET' &&
+                response.url().includes('/canvas/api/v0/layout/'),
+              { timeout: 5_000 },
+            )
+            .catch(() => null);
       await this.page
         .getByRole('menuitem', { name: 'Publish all changes' })
         .click();
       await expect(review.getByText('All changes published!')).toBeVisible({
         timeout: 10_000,
       });
+      await layoutRefetch;
     }
   };
 }

@@ -427,9 +427,9 @@ test.describe('Workspaces', () => {
   test('An editor who cannot publish workspaces gets no Publish button', async ({
     createSession,
   }) => {
-    // Publishing a workspace is core's `edit any workspace`. This role can
-    // publish auto-saves but not edit workspaces, so the boot data withholds
-    // the `publishChanges` permission and the button is not rendered.
+    // Publishing Main needs `publish auto-saves` or `administer workspaces`.
+    // This role has neither, so the boot data withholds the `publishChanges`
+    // permission and the publish buttons are not rendered.
     // @see \Drupal\canvas\Controller\CanvasController::__invoke()
     const { page, canvas } = await createSession({
       username: 'drafter',
@@ -439,7 +439,6 @@ test.describe('Workspaces', () => {
         permissions: [
           'create canvas_page',
           'edit canvas_page',
-          'publish auto-saves',
           'view any workspace',
         ],
       },

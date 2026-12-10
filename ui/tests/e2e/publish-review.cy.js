@@ -130,7 +130,9 @@ describe('Publish review functionality', () => {
       cy.findByText('Review 1 change').click();
 
       cy.findByTestId('canvas-publish-reviews-content').within(() => {
-        cy.findByText('0 of 1 changes selected').should('exist');
+        // Without publish access there is nothing to select.
+        cy.findByText('1 unpublished change').should('exist');
+        cy.findByRole('button', { name: 'Publish now' }).should('not.exist');
         cy.findByRole('button', { name: 'More publish options' }).should(
           'not.exist',
         );
