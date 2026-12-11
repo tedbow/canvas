@@ -284,7 +284,11 @@ paths:
         - `path`
         - `entity_type` + `entity`
 
-        Cookie authentication and an X-CSRF-Token request header are required.
+        Cookie authentication, an X-CSRF-Token request header and an
+        X-Canvas-Workspace request header are required. An assertion minted in
+        a named workspace carries it as its `workspace` claim, and its
+        `renewUrl` names the workspace in a `staging_workspace` query
+        parameter. A workspace the session no longer works in returns 409.
       parameters:
         - name: path
           in: query
@@ -341,6 +345,7 @@ paths:
                 enum: [0, 1]
             default: false
         - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/CanvasWorkspace'
       responses:
         '200':
           description: Preview assertion minted.
@@ -360,13 +365,18 @@ paths:
           $ref: '#/components/responses/DrupalErrorResponse'
         '404':
           $ref: '#/components/responses/DrupalErrorResponse'
+        '409':
+          $ref: '#/components/responses/DrupalErrorResponse'
 
   /canvas-headless/renew:
     get:
       summary: Renew preview session via redirect
       description: |
         Mints a fresh preview URL for a relative path and redirects the user
-        back into the configured headless frontend.
+        back into the configured headless frontend. The URL comes from the
+        `renewUrl` claim of a preview assertion, which names the workspace the
+        assertion was minted in. When the session has since moved to another
+        workspace, or the workspace was deleted, the response is a 409.
       parameters:
         - name: path
           in: query
@@ -376,6 +386,15 @@ paths:
             type: string
             examples:
               - /node/7
+        - name: staging_workspace
+          in: query
+          required: true
+          description: The workspace the expiring assertion was minted in, `canvas_default` for the Canvas drafts.
+          schema:
+            type: string
+            examples:
+              - canvas_default
+              - spring_campaign
       responses:
         '302':
           description: Redirect to frontend draft URL with fresh assertion.
@@ -388,6 +407,8 @@ paths:
         '400':
           $ref: '#/components/responses/DrupalErrorResponse'
         '403':
+          $ref: '#/components/responses/DrupalErrorResponse'
+        '409':
           $ref: '#/components/responses/DrupalErrorResponse'
 
   /canvas/api/v0/headless/frontends:
@@ -1094,6 +1115,16 @@ components:
       description: CSRF token obtained from Drupal's `/session/token` endpoint.
       schema:
         type: string
+    CanvasWorkspace:
+      name: X-Canvas-Workspace
+      in: header
+      required: true
+      description: The workspace the client works in, as the Canvas UI sends it, `canvas_default` for the Canvas drafts, or `live` for the published site.
+      schema:
+        type: string
+        examples:
+          - canvas_default
+          - spring_campaign
 
   securitySchemes:
     DrupalSessionCookie:

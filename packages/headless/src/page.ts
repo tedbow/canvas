@@ -113,6 +113,10 @@ export interface Page {
   context: CanvasContext;
   /** Whether content was fetched through a live Canvas preview session. */
   isPreview: boolean;
+  /** The workspace Drupal rendered; absent when no workspace was active. */
+  renderedWorkspace?: string | null;
+  /** TRUE when the session's workspace and the rendered one differ. */
+  workspaceMismatch?: boolean;
 }
 
 /** A redirect Drupal resolved before routed content. */

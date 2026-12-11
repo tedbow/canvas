@@ -54,6 +54,7 @@ final class EmbeddedHeadlessPreviewPageVariant extends VariantBase implements Pa
       'frontendBasePath' => $this->configuration['frontend_base_path'],
       'frontendOrigin' => $this->configuration['frontend_origin'],
       'previewUrl' => $this->configuration['preview_url'],
+      'stagingWorkspaceId' => $this->configuration['staging_workspace_id'],
     ];
     foreach ($settings as $setting) {
       \assert(\is_string($setting));

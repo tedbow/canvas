@@ -25,6 +25,7 @@ interface HeadlessPreviewSettings {
   frontendBasePath: string;
   frontendOrigin: string;
   previewUrl: string;
+  stagingWorkspaceId: string;
 }
 
 interface PreviewState {
@@ -242,6 +243,9 @@ Drupal.behaviors.canvasHeadlessPreview = {
             headers: {
               Accept: 'application/json',
               'X-CSRF-Token': await csrf.text(),
+              // The mint route requires the workspace this page rendered in.
+              // @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+              'X-Canvas-Workspace': settings.stagingWorkspaceId,
             },
           });
           if (!response.ok) {

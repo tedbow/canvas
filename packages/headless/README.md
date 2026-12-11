@@ -93,6 +93,14 @@ empty for headless frontends. Pass it to the React renderer
 `CanvasContextProvider`. Sites running an older Canvas module answer without
 context; the SDK then reports `null` page and site context.
 
+A preview of a named Drupal workspace renders that workspace's drafts.
+`page.renderedWorkspace` names the workspace Drupal rendered. When the editor
+lost view access to the workspace or it was deleted, Drupal answers
+`403 (Forbidden)` and `fetchPage()` returns `null`. When the preview session
+names a workspace and Drupal rendered another one, or none,
+`page.workspaceMismatch` is `true`, so the app can tell the editor the preview
+does not show the workspace they are editing.
+
 When Drupal resolves a configured redirect, `fetchPage()` returns `PageRedirect`
 instead of `Page`. It contains `redirect.url`, `redirect.external`, and Drupal's
 configured `redirect.statusCode`. Handle it before reading page fields using the
@@ -184,6 +192,10 @@ state-changing requests that do not carry a same-origin `Sec-Fetch-Site` or
 
 Preview tokens carry the editor's permissions capped by the view-only ceiling of
 ADR 14, and Drupal authorizes every operation; the proxy grants nothing.
+
+A preview's Drupal workspace applies to `fetchPage()` and `fetchEntity()` only.
+JSON:API requests, through the proxy or the draft client, run outside the
+workspace, so components that fetch through JSON:API do not see its drafts.
 
 The SDK's server integration prepares the nonsecret runtime configuration the
 browser client is created from — `DraftServer.getJsonApiRuntimeConfig()` —

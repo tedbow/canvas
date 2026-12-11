@@ -4,24 +4,37 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\canvas_headless\Kernel;
 
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas_headless\Grant\PreviewAssertionGrant;
 use Drupal\canvas_headless\PreviewAssertionFactory;
 use Drupal\canvas_headless\PreviewAssertionFactoryInterface;
 use Drupal\canvas_headless\PreviewUrlGeneratorInterface;
+use Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber;
+use Drupal\Component\Datetime\TimeInterface;
+use Drupal\Component\Serialization\ObjectAwareSerializationInterface;
 use Drupal\consumers\Entity\Consumer;
+use Drupal\Core\Cache\CacheTagsInvalidatorInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\KeyValueStore\KeyValueDatabaseExpirableFactory;
+use Drupal\Core\KeyValueStore\KeyValueExpirableFactoryInterface;
 use Drupal\Core\Session\PermissionCheckerInterface;
 use Drupal\Core\Url;
 use Drupal\simple_oauth\Authentication\TokenAuthUser;
+use Drupal\simple_oauth\Entity\Oauth2TokenInterface;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use Drupal\Tests\canvas\Kernel\Traits\RequestTrait;
+use Drupal\Tests\canvas\Traits\WorkspacesSchemaTestTrait;
 use Drupal\Tests\simple_oauth\Kernel\AuthorizedRequestBase;
 use Drupal\user\UserInterface;
+use Drupal\workspaces\Entity\Workspace;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use Lcobucci\JWT\Encoding\ChainedFormatter;
 use Lcobucci\JWT\Encoding\JoseEncoder;
 use Lcobucci\JWT\Signer\Key\InMemory;
 use Lcobucci\JWT\Signer\Rsa\Sha256;
 use Lcobucci\JWT\Token\Builder;
+use Lcobucci\JWT\Token\Parser;
+use Lcobucci\JWT\UnencryptedToken;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Bridge\PsrHttpMessage\HttpMessageFactoryInterface;
@@ -50,6 +63,7 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 class PreviewAssertionGrantTest extends AuthorizedRequestBase {
 
   use RequestTrait;
+  use WorkspacesSchemaTestTrait;
 
   /**
    * The site UUID minted into (and expected from) assertions.
@@ -85,6 +99,9 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
   protected function setUp(): void {
     parent::setUp();
 
+    // Workspaces hook into entity saves; their schema and the Main workspace
+    // must exist as on an installed site before any workspace is created.
+    $this->installWorkspacesSchema();
     // Installs canvas_headless.settings and the canvas_headless scope.
     $this->installConfig(['canvas_headless']);
     // The langcode rides along for the container rebuilds some tests
@@ -141,6 +158,186 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
   }
 
   /**
+   * Tests that a workspace claim is stored for content API negotiation.
+   *
+   * The factory mints the editor's active workspace into the assertion; the
+   * grant stores it keyed by the issued token so the content API negotiator
+   * can activate the same workspace for the preview's content requests.
+   */
+  public function testWorkspaceClaimIsStoredForTheToken(): void {
+    // The editor owns the workspace so it can be viewed (and thus activated
+    // and redeemed) with 'view own workspace'.
+    $rid = 'workspace_editor';
+    $this->createRole(['access canvas headless preview', 'view own workspace'], $rid);
+    $this->editor->addRole($rid)->save();
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => (int) $this->editor->id(),
+    ])->save();
+
+    $response = $this->exchange($this->mintAssertion(workspace: 'campaign'));
+    self::assertSame(200, $response->getStatusCode());
+
+    $tokens = $this->container->get(EntityTypeManagerInterface::class)
+      ->getStorage('oauth2_token')
+      ->loadByProperties(['bundle' => 'access_token']);
+    $token = reset($tokens);
+    \assert($token instanceof Oauth2TokenInterface);
+    $store = $this->container->get(KeyValueExpirableFactoryInterface::class)
+      ->get(ContentApiWorkspaceSubscriber::COLLECTION);
+    self::assertSame('campaign', $store->get(PreviewAssertionGrant::workspaceStoreKey((string) $token->get('value')->value)));
+  }
+
+  /**
+   * Tests that an assertion minted outside a workspace stores no claim.
+   */
+  public function testNoWorkspaceClaimStoresNothing(): void {
+    $response = $this->exchange($this->mintAssertion());
+    self::assertSame(200, $response->getStatusCode());
+
+    $tokens = $this->container->get(EntityTypeManagerInterface::class)
+      ->getStorage('oauth2_token')
+      ->loadByProperties(['bundle' => 'access_token']);
+    $token = reset($tokens);
+    \assert($token instanceof Oauth2TokenInterface);
+    $store = $this->container->get(KeyValueExpirableFactoryInterface::class)
+      ->get(ContentApiWorkspaceSubscriber::COLLECTION);
+    self::assertNull($store->get(PreviewAssertionGrant::workspaceStoreKey((string) $token->get('value')->value)));
+  }
+
+  /**
+   * Tests that an assertion minted in Main carries no workspace claim.
+   *
+   * Main is active in editor requests, such as the component sync that mints
+   * an assertion. Its drafts reach a preview with no workspace active, so the
+   * assertion names Main only in renewUrl, for the renewal check.
+   */
+  public function testMainWorkspaceIsNotClaimed(): void {
+    $this->createAutoSaveWorkspace();
+    $jwt = $this->mintAssertion(workspace: AutoSaveWorkspace::ID);
+    \assert($jwt !== '');
+    $assertion = (new Parser(new JoseEncoder()))->parse($jwt);
+    \assert($assertion instanceof UnencryptedToken);
+    self::assertFalse($assertion->claims()->has(PreviewAssertionFactory::WORKSPACE_CLAIM));
+    self::assertStringEndsWith('/canvas-headless/renew?staging_workspace=' . AutoSaveWorkspace::ID, $assertion->claims()->get('renewUrl'));
+
+    $response = $this->exchange($assertion->toString());
+    self::assertSame(200, $response->getStatusCode());
+    $tokens = $this->container->get(EntityTypeManagerInterface::class)
+      ->getStorage('oauth2_token')
+      ->loadByProperties(['bundle' => 'access_token']);
+    $token = reset($tokens);
+    \assert($token instanceof Oauth2TokenInterface);
+    $store = $this->container->get(KeyValueExpirableFactoryInterface::class)
+      ->get(ContentApiWorkspaceSubscriber::COLLECTION);
+    self::assertNull($store->get(PreviewAssertionGrant::workspaceStoreKey((string) $token->get('value')->value)));
+  }
+
+  /**
+   * Tests that the stored workspace and the session challenge expire on time.
+   *
+   * The workspace entry lives as long as the token. The registered challenge
+   * outlives it by the slack the session needs to renew. The stores count
+   * from a fixed request time. The token counts from when it is issued, which
+   * is checked against the time around the exchange.
+   */
+  public function testStoredStateExpiresWithTheToken(): void {
+    $rid = 'workspace_editor';
+    $this->createRole(['access canvas headless preview', 'view own workspace'], $rid);
+    $this->editor->addRole($rid)->save();
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => (int) $this->editor->id(),
+    ])->save();
+
+    $request_time = time();
+    $time = $this->createMock(TimeInterface::class);
+    $time->method('getRequestTime')->willReturn($request_time);
+    $this->container->set('keyvalue.expirable.database', new KeyValueDatabaseExpirableFactory(
+      $this->container->get(ObjectAwareSerializationInterface::class),
+      $this->container->get('database'),
+      $time,
+    ));
+
+    $before = time();
+    $response = $this->exchange($this->mintAssertion(workspace: 'campaign'), extra: [
+      'code_challenge' => self::challenge(str_repeat('a', 43)),
+      'code_challenge_method' => 'S256',
+    ]);
+    $after = time();
+    self::assertSame(200, $response->getStatusCode());
+
+    // The consumer's 900-second token lifetime.
+    $tokens = $this->container->get(EntityTypeManagerInterface::class)
+      ->getStorage('oauth2_token')
+      ->loadByProperties(['bundle' => 'access_token']);
+    $token = reset($tokens);
+    \assert($token instanceof Oauth2TokenInterface);
+    $token_expire = (int) $token->get('expire')->value;
+    self::assertGreaterThanOrEqual($before + 900, $token_expire);
+    self::assertLessThanOrEqual($after + 900, $token_expire);
+    $expire = $this->container->get('database')->select('key_value_expire', 'k')
+      ->fields('k', ['collection', 'expire'])
+      ->condition('collection', [ContentApiWorkspaceSubscriber::COLLECTION, 'canvas_headless_session_challenges'], 'IN')
+      ->execute()
+      ?->fetchAllKeyed() ?? [];
+    self::assertSame($request_time + 900, (int) $expire[ContentApiWorkspaceSubscriber::COLLECTION]);
+    // PreviewAssertionGrant::CHALLENGE_TTL_SLACK_SECONDS.
+    self::assertSame($request_time + 900 + 300, (int) $expire['canvas_headless_session_challenges']);
+  }
+
+  /**
+   * Tests that the claimed workspace is re-checked at redemption.
+   *
+   * The claim is signed, but the workspace could be deleted, or the subject's
+   * view access lost, between minting and redemption. The grant refuses both
+   * before it issues the access token, so a refusal leaves no oauth2_token
+   * entity behind.
+   */
+  public function testWorkspaceClaimIsRechecked(): void {
+    // The editor owns the workspace, so 'view own workspace' lets the mint
+    // activate it.
+    $editor_with_access = $this->createUser(['access canvas headless preview', 'view own workspace']);
+    \assert($editor_with_access instanceof UserInterface);
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => (int) $editor_with_access->id(),
+    ])->save();
+
+    $assertion = $this->container->get(WorkspaceManagerInterface::class)->executeInWorkspace(
+      'campaign',
+      fn (): string => $this->container->get(PreviewAssertionFactoryInterface::class)
+        ->issue($editor_with_access, '/node/1', 'rel:working-copy'),
+    );
+
+    // Drop the workspace-viewing role, then redeem: the user is still active
+    // and still holds the preview permission, but can no longer view the
+    // claimed workspace.
+    foreach ($editor_with_access->getRoles() as $role_id) {
+      if ($role_id !== 'authenticated') {
+        $editor_with_access->removeRole($role_id);
+      }
+    }
+    $rid = 'preview_only';
+    $this->createRole(['access canvas headless preview'], $rid);
+    $editor_with_access->addRole($rid)->save();
+    \Drupal::service(CacheTagsInvalidatorInterface::class)->invalidateTags(['user:' . $editor_with_access->id()]);
+
+    $token_storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('oauth2_token');
+    $assertions = [
+      'unknown workspace' => $this->craftAssertion([PreviewAssertionFactory::WORKSPACE_CLAIM => 'missing']),
+      'view access lost' => $assertion,
+    ];
+    foreach ($assertions as $case => $case_assertion) {
+      self::assertGrantError($this->exchange($case_assertion), 'The asserted workspace is unknown or not viewable.');
+      self::assertCount(0, $token_storage->loadByProperties(['bundle' => 'access_token']), $case);
+    }
+  }
+
+  /**
    * Tests that an administrative editor's token stays within the ceiling.
    *
    * An editor holding an administrative role carries the isAdmin flag, which
@@ -175,6 +372,47 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
     self::assertFalse($account->hasPermission('administer nodes'));
     self::assertFalse($account->hasPermission('administer users'));
     self::assertFalse($account->hasPermission('access canvas headless preview'));
+  }
+
+  /**
+   * Tests that 'administer workspaces' lets the token view every workspace.
+   *
+   * Core grants 'view' on every workspace through 'administer workspaces',
+   * which the ceiling excludes, so the token gets 'view any workspace'
+   * instead. Without 'administer workspaces', it gets nothing.
+   */
+  public function testWorkspaceAdministratorTokenViewsAnyWorkspace(): void {
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => (int) $this->createUser()->id(),
+    ])->save();
+    $workspace = Workspace::load('campaign');
+    \assert($workspace instanceof Workspace);
+    $this->createRole(['access canvas headless preview', 'administer workspaces'], 'workspace_admin');
+    $workspace_admin = $this->createUser(values: ['roles' => ['workspace_admin']]);
+    \assert($workspace_admin instanceof UserInterface);
+
+    foreach ([[$workspace_admin, TRUE], [$this->editor, FALSE]] as [$editor, $administers_workspaces]) {
+      $assertion = $this->container->get(PreviewAssertionFactoryInterface::class)
+        ->issue($editor, '/node/1', 'rel:working-copy');
+      self::assertSame(200, $this->exchange($assertion)->getStatusCode());
+      $tokens = $this->container->get(EntityTypeManagerInterface::class)
+        ->getStorage('oauth2_token')
+        ->loadByProperties(['bundle' => 'access_token', 'auth_user_id' => $editor->id()]);
+      $token = reset($tokens);
+      \assert($token instanceof Oauth2TokenInterface);
+      $account = new TokenAuthUser(
+        $this->container->get(PermissionCheckerInterface::class),
+        $token,
+        $this->container->get(HttpMessageFactoryInterface::class),
+        $this->container->get(RequestStack::class),
+      );
+
+      self::assertSame($administers_workspaces, $account->hasPermission('view any workspace'));
+      self::assertSame($administers_workspaces, $workspace->access('view', $account));
+      self::assertFalse($account->hasPermission('administer workspaces'));
+    }
   }
 
   /**
@@ -506,6 +744,38 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
   }
 
   /**
+   * Tests that a refused workspace claim does not spend the challenge.
+   *
+   * The workspace is checked before the commit point, so the session renews
+   * again with the verifier it still holds.
+   */
+  public function testRefusedWorkspaceClaimDoesNotSpendTheChallenge(): void {
+    // Another user owns the workspace, and the editor holds no workspace
+    // permission, so the editor cannot view it.
+    $owner = $this->createUser();
+    \assert($owner instanceof UserInterface);
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => (int) $owner->id(),
+    ])->save();
+    $verifier = str_repeat('a', 43);
+    $response = $this->exchange($this->mintAssertion(), extra: [
+      'code_challenge' => self::challenge($verifier),
+      'code_challenge_method' => 'S256',
+    ]);
+    self::assertSame(200, $response->getStatusCode());
+
+    self::assertGrantError(
+      $this->exchange($this->mintAssertion(TRUE, 'campaign'), extra: ['code_verifier' => $verifier]),
+      'The asserted workspace is unknown or not viewable.',
+    );
+
+    $response = $this->exchange($this->mintAssertion(TRUE), extra: ['code_verifier' => $verifier]);
+    self::assertSame(200, $response->getStatusCode());
+  }
+
+  /**
    * Tests that a malformed successor challenge leaves the current one alive.
    *
    * The successor is validated before the current challenge is spent, so a
@@ -673,14 +943,23 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
 
   /**
    * Mints a valid assertion through the module's own factory.
+   *
+   * @param bool $renewal
+   *   Whether to mint a renewal assertion.
+   * @param string|null $workspace
+   *   A workspace ID to activate around the mint, or NULL for none.
    */
-  private function mintAssertion(bool $renewal = FALSE): string {
-    return $this->container->get(PreviewAssertionFactoryInterface::class)
+  private function mintAssertion(bool $renewal = FALSE, ?string $workspace = NULL): string {
+    $mint = fn (): string => $this->container->get(PreviewAssertionFactoryInterface::class)
       ->issue($this->editor, '/node/1?_canvas_excludeAutoSave=true&tag=a&tag=b#details', 'rel:working-copy', $renewal, [
         'language' => 'fr',
         'viewMode' => 'teaser',
         'pageVariant' => 'alternate',
       ]);
+    if ($workspace === NULL) {
+      return $mint();
+    }
+    return $this->container->get(WorkspaceManagerInterface::class)->executeInWorkspace($workspace, $mint);
   }
 
   /**
@@ -738,6 +1017,7 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
       'use' => 'activation',
       'path' => '/node/1',
       'resourceVersion' => 'rel:working-copy',
+      PreviewAssertionFactory::WORKSPACE_CLAIM => NULL,
     ];
 
     $builder = Builder::new(new JoseEncoder(), ChainedFormatter::withUnixTimestampDates())
@@ -760,7 +1040,7 @@ class PreviewAssertionGrantTest extends AuthorizedRequestBase {
     if ($values['exp'] !== NULL) {
       $builder = $builder->expiresAt($values['exp']);
     }
-    foreach (['azp', 'use', 'path', 'resourceVersion'] as $claim) {
+    foreach (['azp', 'use', 'path', 'resourceVersion', PreviewAssertionFactory::WORKSPACE_CLAIM] as $claim) {
       if ($values[$claim] !== NULL) {
         $builder = $builder->withClaim($claim, $values[$claim]);
       }

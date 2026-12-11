@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Drupal\canvas_headless\Controller;
 
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\Entity\PageVariant;
+use Drupal\canvas_headless\PreviewAssertionFactory;
 use Drupal\canvas_headless\PreviewUrlGeneratorInterface;
 use Drupal\Component\Plugin\Exception\InvalidPluginDefinitionException;
 use Drupal\Component\Plugin\Exception\PluginNotFoundException;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Entity\Exception\UndefinedLinkTemplateException;
 use Drupal\Core\Routing\TrustedRedirectResponse;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -56,11 +59,17 @@ class AssertionController extends ControllerBase {
   protected PreviewUrlGeneratorInterface $previewUrlGenerator;
 
   /**
+   * The workspace manager.
+   */
+  protected WorkspaceManagerInterface $workspaceManager;
+
+  /**
    * {@inheritdoc}
    */
   public static function create(ContainerInterface $container) {
     $instance = parent::create($container);
     $instance->previewUrlGenerator = $container->get(PreviewUrlGeneratorInterface::class);
+    $instance->workspaceManager = $container->get(WorkspaceManagerInterface::class);
     return $instance;
   }
 
@@ -96,9 +105,15 @@ class AssertionController extends ControllerBase {
 
   /**
    * Redirects a standalone tab back into the app with a fresh session.
+   *
+   * The renewal URL names the workspace the expiring assertion was minted in.
+   * When another tab has since switched the session to a different
+   * workspace, renewal returns 409 (Conflict) instead of previewing that
+   * workspace's drafts.
    */
   public function renew(Request $request): TrustedRedirectResponse {
     $path = static::validatedPath($request);
+    $this->checkSessionWorkspace($request);
     $url = $this->previewUrlGenerator->generateForPath($path, $this->previewContext($request));
     if ($url === NULL) {
       throw new BadRequestHttpException('No preview URL can be generated for this account.');
@@ -108,6 +123,22 @@ class AssertionController extends ControllerBase {
     // chooses the entry path within the app, so a forged link cannot
     // redirect the editor anywhere the editor frame itself would not.
     return new TrustedRedirectResponse($url->toString());
+  }
+
+  /**
+   * Checks that the session is still in the workspace the request names.
+   *
+   * The same check WorkspaceRequestSubscriber makes for the
+   * X-Canvas-Workspace header, for the renewal URL's query parameter.
+   *
+   * @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber::onRequest()
+   */
+  protected function checkSessionWorkspace(Request $request): void {
+    $named_id = $request->query->get(PreviewAssertionFactory::RENEW_WORKSPACE_PARAMETER);
+    if (!\is_string($named_id) || $named_id === '') {
+      throw new BadRequestHttpException(\sprintf('The %s query parameter is required.', PreviewAssertionFactory::RENEW_WORKSPACE_PARAMETER));
+    }
+    AutoSaveWorkspace::checkNamedWorkspace($named_id, AutoSaveWorkspace::stagingId($this->workspaceManager), $this->entityTypeManager()->getStorage('workspace'));
   }
 
   /**

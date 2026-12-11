@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\canvas_headless\Controller;
 
 use Drupal\canvas\AutoSave\AutoSaveManager;
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\CanvasClientCapabilities;
 use Drupal\canvas\Entity\Component;
 use Drupal\canvas\Entity\PageVariant;
@@ -28,6 +29,8 @@ use Drupal\Core\Routing\RouteMatchInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Core\Session\AccountSwitcherInterface;
 use Drupal\simple_oauth\Authentication\TokenAuthUserInterface;
+use Drupal\workspaces\WorkspaceManagerInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -47,6 +50,9 @@ final class CanvasContentController {
     private readonly CanvasContentSerializer $contentSerializer,
     private readonly AccountProxyInterface $currentUser,
     private readonly AccountSwitcherInterface $accountSwitcher,
+    // NULL while a 1.x site has not yet run canvas_update_11201().
+    #[Autowire(service: 'workspaces.manager')]
+    private readonly ?WorkspaceManagerInterface $workspaceManager,
   ) {}
 
   /**
@@ -160,6 +166,9 @@ final class CanvasContentController {
 
     $cacheability->addCacheContexts([
       HeadlessContentFormatCacheContext::CACHE_CONTEXT_ID,
+      // The negotiated preview workspace selects draft revisions, so the
+      // response varies by it. 'live' when no workspace preview is active.
+      'workspace',
     ]);
 
     // The page and site context React Code Components read through the
@@ -168,6 +177,14 @@ final class CanvasContentController {
       $cacheability,
       $rendered_entity instanceof ContentEntityInterface ? $rendered_entity : NULL,
     );
+    // Report the workspace the response was rendered in. The SDK compares it
+    // against the workspace the editor was previewing. NULL when no workspace
+    // preview is active.
+    // @see \Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber
+    $active_workspace = $this->workspaceManager?->getActiveWorkspace();
+    $context['workspace'] = ($active_workspace !== NULL && $active_workspace->id() !== AutoSaveWorkspace::ID)
+      ? (string) $active_workspace->id()
+      : NULL;
     // `useTranslation()` reads the translations of the strings the rendered
     // code components pass to `t()` and `formatPlural()`. Their cacheability
     // was added with the components'.

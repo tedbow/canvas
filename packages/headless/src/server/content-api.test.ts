@@ -442,3 +442,81 @@ describe('interface translations', () => {
     expect(result).toMatchObject({ context: { translations: drupal } });
   });
 });
+
+describe('workspace fallback detection', () => {
+  const workspaceDraft = {
+    path: '/page/1',
+    sub: '42',
+    resourceVersion: 'rel:working-copy',
+    renewUrl: 'https://drupal.example/renew',
+    tokenType: 'Bearer',
+    accessToken: 'test-only-token',
+    tokenExpiresAt: Date.now() + 60_000,
+    codeVerifier: 'test-only-verifier',
+    workspace: 'campaign',
+  };
+  const page = {
+    content: null,
+    head: { title: 'Page' },
+    route: { managedByCanvas: true },
+  };
+
+  it('flags a workspace preview rendered without its workspace', async () => {
+    const result = await fetchPage('/page/1', {
+      baseUrl: 'https://drupal.example',
+      draftData: workspaceDraft,
+      fetchImpl: vi.fn().mockResolvedValue(
+        Response.json({
+          ...page,
+          context: { page: null, site: null, workspace: null },
+        }),
+      ),
+    });
+    expect(result).toMatchObject({ workspaceMismatch: true });
+  });
+
+  it('reports the rendered workspace when it matches the session', async () => {
+    const result = await fetchPage('/page/1', {
+      baseUrl: 'https://drupal.example',
+      draftData: workspaceDraft,
+      fetchImpl: vi.fn().mockResolvedValue(
+        Response.json({
+          ...page,
+          context: { page: null, site: null, workspace: 'campaign' },
+        }),
+      ),
+    });
+    expect(result).toMatchObject({ renderedWorkspace: 'campaign' });
+    expect(result).not.toHaveProperty('workspaceMismatch');
+  });
+
+  it('flags a workspace preview rendered in a different workspace', async () => {
+    const result = await fetchPage('/page/1', {
+      baseUrl: 'https://drupal.example',
+      draftData: workspaceDraft,
+      fetchImpl: vi.fn().mockResolvedValue(
+        Response.json({
+          ...page,
+          context: { page: null, site: null, workspace: 'other' },
+        }),
+      ),
+    });
+    expect(result).toMatchObject({ workspaceMismatch: true });
+  });
+
+  it('surfaces neither field for a non-workspace preview', async () => {
+    const liveDraft = { ...workspaceDraft };
+    delete (liveDraft as Partial<typeof liveDraft>).workspace;
+    const result = await fetchPage('/page/1', {
+      baseUrl: 'https://drupal.example',
+      draftData: liveDraft,
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ ...page, context: { page: null, site: null } }),
+        ),
+    });
+    expect(result).not.toHaveProperty('renderedWorkspace');
+    expect(result).not.toHaveProperty('workspaceMismatch');
+  });
+});

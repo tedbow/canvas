@@ -98,10 +98,8 @@ final class WorkspaceRequestSubscriber implements EventSubscriberInterface {
       }
       return;
     }
-    if ($named_id !== NULL && $named_id !== $staging_id) {
-      throw $this->entityTypeManager->getStorage('workspace')->load($named_id) === NULL
-        ? WorkspaceConflictException::noLongerExists($named_id)
-        : WorkspaceConflictException::notActive($named_id, $staging_id);
+    if ($named_id !== NULL) {
+      AutoSaveWorkspace::checkNamedWorkspace($named_id, $staging_id, $this->entityTypeManager->getStorage('workspace'));
     }
   }
 

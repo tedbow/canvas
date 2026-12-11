@@ -12,7 +12,7 @@ import {
 } from '@drupal-canvas/headless-host';
 
 import { fetchCsrfToken, forgetCsrfToken } from '@/utils/csrf';
-import { getBaseUrl } from '@/utils/drupal-globals';
+import { getBaseUrl, getStagingWorkspaceId } from '@/utils/drupal-globals';
 
 import type { RefObject } from 'react';
 import type {
@@ -178,14 +178,19 @@ export function useHeadlessDraftSession(
       Object.entries(params).forEach(([name, value]) =>
         url.searchParams.set(name, value),
       );
-      const post = async () =>
-        fetch(url, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'X-CSRF-Token': await fetchCsrfToken(baseUrl),
-          },
+      const post = async () => {
+        const headers = new Headers({
+          Accept: 'application/json',
+          'X-CSRF-Token': await fetchCsrfToken(baseUrl),
         });
+        // The assertion carries the workspace this page was loaded with.
+        // @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+        const stagingWorkspaceId = getStagingWorkspaceId();
+        if (stagingWorkspaceId) {
+          headers.set('X-Canvas-Workspace', stagingWorkspaceId);
+        }
+        return fetch(url, { method: 'POST', headers });
+      };
       let response = await post();
       // The cached CSRF token is stale if the session changed. Drupal rejects
       // the request before handling it, so it is safe to send again.

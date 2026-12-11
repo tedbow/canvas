@@ -242,7 +242,7 @@ Decode the first two segments of a real preview assertion and you get:
   "use": "activation",
   "path": "/node/3",
   "resourceVersion": "rel:working-copy",
-  "renewUrl": "https://drupal.example.com/canvas-headless/renew"
+  "renewUrl": "https://drupal.example.com/canvas-headless/renew?staging_workspace=canvas_default"
 }
 ```
 
@@ -368,8 +368,9 @@ Now the walkthrough. Every step names the file that implements it.
 
 When the editor frame embeds the app, the Canvas UI requests an
 assertion from the module's minting endpoint — `POST
-/canvas-headless/assertion`, session-authenticated and CSRF-protected
-via the `X-CSRF-Token` header
+/canvas-headless/assertion`, session-authenticated, CSRF-protected
+via the `X-CSRF-Token` header, and naming the editor's workspace in the
+`X-Canvas-Workspace` header
 (`modules/canvas_headless/src/Controller/AssertionController.php`). The
 controller resolves the edited entity's canonical path (access-checked)
 and delegates to `PreviewUrlGenerator::issueForPath()`, which checks the
@@ -655,7 +656,9 @@ Canvas editor by
 a "Renew session" link navigates top-level through
 `/canvas-headless/renew` and back — its absolute URL arriving as the
 `renewUrl` claim (2.1), Drupal stating its own browser-facing address
-rather than the app configuring one.
+rather than the app configuring one. The URL names the workspace the
+assertion was minted in, and renewal answers `409 (Conflict)` once the
+session is in another workspace.
 
 The relay has a property activation never has: the assertion passes
 through the embedded page's **script context** (postMessage in, `fetch`
@@ -776,7 +779,7 @@ exactly this policy layer into Simple OAuth — an option, not a plan.
 | `use` | `activation` \| `renewal` | Renewal demands a `code_verifier` matching the session's registered challenge (§3.7) | Redemption of assertions intercepted from the postMessage relay's script context |
 | `path` | `/node/3` | Consumed by the app after redemption | (session contract, not access control) |
 | `resourceVersion` | `rel:working-copy` | Same | Same |
-| `renewUrl` | `https://drupal…/canvas-headless/renew` | Same (shape-checked: absolute http(s) URL) | Tampered renewal targets — moot, because a tampered assertion never redeems |
+| `renewUrl` | `https://drupal…/canvas-headless/renew?staging_workspace=…` | Same (shape-checked: absolute http(s) URL) | Tampered renewal targets — moot, because a tampered assertion never redeems |
 
 ### 5.2 Terms
 

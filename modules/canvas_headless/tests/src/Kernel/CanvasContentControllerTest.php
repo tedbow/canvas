@@ -19,15 +19,21 @@ use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\canvas_headless\Cache\HeadlessContentFormatCacheContext;
 use Drupal\canvas_headless\CanvasContentContextBuilder;
 use Drupal\canvas_headless\CanvasContentSerializer;
+use Drupal\canvas_headless\Controller\CanvasEntityController;
 use Drupal\canvas_headless\Grant\PreviewAssertionGrant;
 use Drupal\canvas_headless\PreviewAssertionFactory;
+use Drupal\canvas_headless\PreviewAssertionFactoryInterface;
 use Drupal\canvas_headless\PreviewLanguageRedirectResponse;
+use Drupal\canvas_headless\PreviewUrlGeneratorInterface;
 use Drupal\canvas_headless\StackMiddleware\CanvasContentApiRequest;
+use Drupal\Component\Utility\Crypt;
 use Drupal\consumers\Entity\Consumer;
 use Drupal\Core\Cache\Cache;
 use Drupal\Core\Cache\CacheableJsonResponse;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Controller\TitleResolverInterface;
+use Drupal\Core\DependencyInjection\ContainerBuilder;
+use Drupal\Core\DependencyInjection\ServiceModifierInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\Core\Extension\ThemeHandlerInterface;
@@ -37,6 +43,7 @@ use Drupal\Core\File\FileUrlGeneratorInterface;
 use Drupal\Core\Form\FormState;
 use Drupal\Core\Http\Exception\CacheableAccessDeniedHttpException;
 use Drupal\Core\Language\LanguageManagerInterface;
+use Drupal\Core\PageCache\ChainRequestPolicy;
 use Drupal\Core\ParamConverter\ParamNotConvertedException;
 use Drupal\Core\Routing\RouteBuilderInterface;
 use Drupal\Core\Routing\RouteMatchInterface;
@@ -44,10 +51,12 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\Session\PermissionCheckerInterface;
+use Drupal\Core\Site\Settings;
 use Drupal\Core\StringTranslation\TranslationInterface;
 use Drupal\Core\TempStore\PrivateTempStoreFactory;
 use Drupal\Core\Theme\ThemeInitializationInterface;
 use Drupal\Core\Theme\ThemeManagerInterface;
+use Drupal\Core\Url;
 use Drupal\language\ConfigurableLanguageManagerInterface;
 use Drupal\language\Entity\ConfigurableLanguage;
 use Drupal\node\Entity\Node;
@@ -63,7 +72,12 @@ use Drupal\Tests\canvas\Traits\GenerateComponentConfigTrait;
 use Drupal\Tests\content_moderation\Traits\ContentModerationTestTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\Role;
+use Drupal\user\Entity\User;
 use Drupal\user\UserInterface;
+use Drupal\workspaces\Entity\Workspace;
+use Drupal\workspaces\Event\WorkspaceSwitchEvent;
+use Drupal\workspaces\Negotiator\WorkspaceNegotiatorInterface;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -71,6 +85,7 @@ use Symfony\Bridge\PsrHttpMessage\HttpMessageFactoryInterface;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -81,7 +96,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 #[RunTestsInSeparateProcesses]
 #[Group('canvas_headless')]
-final class CanvasContentControllerTest extends CanvasKernelTestBase {
+final class CanvasContentControllerTest extends CanvasKernelTestBase implements ServiceModifierInterface {
 
   use GenerateComponentConfigTrait;
   use ContentModerationTestTrait;
@@ -182,6 +197,8 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     $editor = $this->createUser([
       'access content',
       PageVariant::ADMIN_PERMISSION,
+      PreviewUrlGeneratorInterface::PREVIEW_PERMISSION,
+      'view own workspace',
     ]);
     $this->editor = $editor;
   }
@@ -221,6 +238,368 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
       self::assertSame($expected_title, self::responseData($result)['head']['title']);
       self::assertContains('url.query_args:' . CanvasContentApiRequest::API_QUERY_PARAMETERS_KEY, $result->getCacheableMetadata()->getCacheContexts());
     }
+  }
+
+  /**
+   * Tests that a workspace preview serves the draft via a real bearer token.
+   */
+  public function testContentApiServesNegotiatedWorkspaceDraft(): void {
+    $page = $this->createPage();
+
+    // Stage a draft of the page in a named workspace the editor owns (and so
+    // can view with its 'view own workspace' permission from setup).
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+
+    // A real bearer token issued in the workspace renders the draft, not the
+    // published title, and the response varies by the negotiated workspace.
+    $bearer = $this->exchangeAssertionForToken('campaign');
+    // The entity endpoint the SDK's fetchEntity() calls renders the draft.
+    $this->resetNegotiatedWorkspace();
+    $request = Request::create(CanvasEntityController::API_PATH, 'GET', [
+      'type' => $page->getEntityTypeId(),
+      'id' => $page->id(),
+    ]);
+    $request->headers->set('Authorization', 'Bearer ' . $bearer);
+    $response = $this->request($request);
+    self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    self::assertStringContainsString('Campaign component heading', (string) $response->getContent());
+    self::assertStringNotContainsString('Stored component heading', (string) $response->getContent());
+    // The workspace is activated for the request only, never stored in a
+    // session.
+    self::assertNull($this->container->get('session')->get('active_workspace_id'));
+
+    $this->resetNegotiatedWorkspace();
+    $result = $this->renderContentPath('/page/' . $page->id(), bearerToken: $bearer);
+    self::assertSame('Campaign draft title', self::responseData($result)['head']['title']);
+    self::assertContains('workspace', $result->getCacheableMetadata()->getCacheContexts());
+    // The rendered workspace is surfaced so the SDK can tell when a preview
+    // rendered without the workspace its session names.
+    self::assertSame('campaign', self::responseData($result)['context']['workspace']);
+  }
+
+  /**
+   * Tests that Dynamic Page Cache varies entity responses by workspace.
+   *
+   * A Live preview response must not be served to a later request for the
+   * same entity in a workspace.
+   */
+  public function testEntityEndpointDynamicPageCacheVariesByWorkspace(): void {
+    $page = $this->createPage();
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+
+    // Both tokens are for the same user and scopes, so every cache context
+    // other than the workspace resolves to the same value.
+    $live_bearer = $this->exchangeAssertionForToken();
+    $workspace_bearer = $this->exchangeAssertionForToken('campaign');
+
+    // Enabled after the token exchanges, because the request policy replaced
+    // in ::alter() no longer skips POST requests.
+    $this->enableModules(['dynamic_page_cache']);
+
+    $get = function (string $bearer) use ($page): Response {
+      $this->container->get('entity.memory_cache')->deleteAll();
+      $this->resetNegotiatedWorkspace();
+      // Production requests start unauthenticated; the harness keeps the
+      // account of the previous request.
+      $this->setCurrentAccount(new AnonymousUserSession());
+      $request = Request::create(CanvasEntityController::API_PATH, 'GET', [
+        'type' => $page->getEntityTypeId(),
+        'id' => $page->id(),
+      ]);
+      $request->headers->set('Authorization', 'Bearer ' . $bearer);
+      $response = $this->request($request);
+      self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+      return $response;
+    };
+
+    $response = $get($live_bearer);
+    self::assertStringContainsString('Stored component heading', (string) $response->getContent());
+    self::assertSame('MISS', $response->headers->get('X-Drupal-Dynamic-Cache'));
+    $response = $get($live_bearer);
+    self::assertSame('HIT', $response->headers->get('X-Drupal-Dynamic-Cache'));
+
+    $response = $get($workspace_bearer);
+    self::assertNotSame('HIT', $response->headers->get('X-Drupal-Dynamic-Cache'));
+    self::assertStringContainsString('Campaign component heading', (string) $response->getContent());
+    self::assertStringNotContainsString('Stored component heading', (string) $response->getContent());
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function alter(ContainerBuilder $container): void {
+    // Dynamic Page Cache's default request policy skips CLI requests, which
+    // includes every kernel test request.
+    // @see \Drupal\Tests\Traits\Core\Cache\PageCachePolicyTrait::alter()
+    if ($container->hasDefinition('dynamic_page_cache_request_policy')) {
+      $container->getDefinition('dynamic_page_cache_request_policy')
+        ->setClass(ChainRequestPolicy::class);
+    }
+  }
+
+  /**
+   * Tests that a preview is refused once its workspace can't be activated.
+   *
+   * The token was issued in the workspace while its user could view it. The
+   * subscriber checks the workspace on every request, so revoking view access
+   * or deleting the workspace takes effect before the token expires.
+   */
+  public function testWorkspacePreviewRequiresViewableWorkspace(): void {
+    $page = $this->createPage();
+
+    // A workspace another user owns; the editor below views it only through
+    // 'view any workspace'.
+    $this->stageCampaignDraft($page, 1);
+
+    $editor = $this->createUser([
+      'access content',
+      PageVariant::ADMIN_PERMISSION,
+      PreviewUrlGeneratorInterface::PREVIEW_PERMISSION,
+      'view any workspace',
+    ]);
+    \assert($editor instanceof User);
+    $bearer = $this->exchangeAssertionForToken('campaign', $editor);
+    $roles = $editor->getRoles(TRUE);
+    $role = Role::load((string) \reset($roles));
+    \assert($role instanceof Role);
+
+    // Both endpoints answer 403 (Forbidden) instead of rendering with no
+    // workspace active, which would show Main drafts over Live content. This
+    // does not rely on core's check on activation, which CLI processes such
+    // as tests skip.
+    // @see \Drupal\workspaces\WorkspaceManager::doSwitchWorkspace()
+    $assert_refused = function () use ($page, $bearer): void {
+      $uris = [
+        '/canvas/content-api?' . \http_build_query(['requestUri' => '/page/' . $page->id()]),
+        CanvasEntityController::API_PATH . '?' . \http_build_query([
+          'type' => $page->getEntityTypeId(),
+          'id' => $page->id(),
+        ]),
+      ];
+      foreach ($uris as $uri) {
+        $this->resetNegotiatedWorkspace();
+        $response = $this->bearerRequest($uri, $bearer);
+        self::assertSame(403, $response->getStatusCode(), $uri);
+        self::assertSame('application/problem+json', $response->headers->get('Content-Type'), $uri);
+        self::assertSame([
+          'type' => 'about:blank',
+          'title' => 'Forbidden',
+          'status' => 403,
+          'detail' => 'The preview workspace is unknown or not viewable.',
+        ], \json_decode((string) $response->getContent(), TRUE), $uri);
+        self::assertInstanceOf(CacheableJsonResponse::class, $response);
+        self::assertSame(0, $response->getCacheableMetadata()->getCacheMaxAge(), $uri);
+      }
+    };
+
+    $role->revokePermission('view any workspace')->save();
+    $assert_refused();
+
+    // With view access back, the same token renders the workspace again.
+    $role->grantPermission('view any workspace')->save();
+    $this->resetNegotiatedWorkspace();
+    $result = $this->renderContentPath('/page/' . $page->id(), bearerToken: $bearer);
+    self::assertSame('Campaign draft title', self::responseData($result)['head']['title']);
+
+    $campaign = Workspace::load('campaign');
+    \assert($campaign instanceof Workspace);
+    $campaign->delete();
+    $assert_refused();
+  }
+
+  /**
+   * Tests that a token without a workspace claim ignores core's query switch.
+   *
+   * Core's query parameter negotiator activates a workspace for a valid
+   * "workspace" and "token" pair, but only for an authenticated user. The
+   * first negotiation of a bearer request runs while simple_oauth
+   * authenticates the token, as anonymous, and its result is kept for the
+   * request.
+   *
+   * @see \Drupal\workspaces\Negotiator\QueryParameterWorkspaceNegotiator
+   * @see \Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber
+   */
+  public function testClaimlessTokenIgnoresWorkspaceQueryParameters(): void {
+    $page = $this->createPage();
+    // The editor owns the workspace, so its token may view it.
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+    $query = [
+      'workspace' => 'campaign',
+      // @see \Drupal\workspaces\Negotiator\QueryParameterWorkspaceNegotiator::getQueryToken()
+      'token' => substr(Crypt::hmacBase64('campaign', Settings::getHashSalt()), 0, 8),
+    ];
+    $negotiator = $this->container->get('workspaces.negotiator.query_parameter');
+    \assert($negotiator instanceof WorkspaceNegotiatorInterface);
+    self::assertSame('campaign', $negotiator->getActiveWorkspaceId(Request::create('/', 'GET', $query)));
+    $bearer = $this->exchangeAssertionForToken();
+
+    foreach ([
+      // The entity endpoint, with the query.
+      'entity endpoint' => fn (): Response => $this->bearerRequest(CanvasEntityController::API_PATH . '?' . http_build_query([
+        'type' => $page->getEntityTypeId(),
+        'id' => $page->id(),
+        ...$query,
+      ]), $bearer),
+      // The content API, with the query inside the requested URI.
+      'requested URI' => fn (): Response => $this->renderContentPath('/page/' . $page->id() . '?' . http_build_query($query), bearerToken: $bearer),
+      // The content API, with the query on the endpoint URL.
+      'endpoint URL' => fn (): Response => $this->renderContentPath('/page/' . $page->id(), $query, bearerToken: $bearer),
+    ] as $case => $render) {
+      $this->resetNegotiatedWorkspace();
+      $this->setCurrentAccount(new AnonymousUserSession());
+      $response = $render();
+      self::assertSame(200, $response->getStatusCode(), $case);
+      self::assertStringContainsString('Stored component heading', (string) $response->getContent(), $case);
+      self::assertStringNotContainsString('Campaign component heading', (string) $response->getContent(), $case);
+      self::assertNull($this->container->get('session')->get('active_workspace_id'), $case);
+    }
+  }
+
+  /**
+   * Tests that every workspace switch of a preview passes core's view check.
+   *
+   * Core checks view access as the current account on every switch into a
+   * workspace, such as the one that ends executeOutsideWorkspace(), and
+   * throws when it fails. CLI processes such as tests skip that check, so a
+   * listener repeats it. The preview scope excludes 'administer workspaces',
+   * so a workspace administrator's token gets 'view any workspace' instead.
+   *
+   * @see \Drupal\workspaces\WorkspaceManager::doSwitchWorkspace()
+   * @see \Drupal\canvas_headless\Access\PreviewCeilingAccessPolicy
+   */
+  public function testPreviewWorkspaceSwitchesPassViewAccess(): void {
+    $page = $this->createPage();
+    // The editor views the workspace as its owner.
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+    $workspace_admin = $this->createUser([
+      'access content',
+      PageVariant::ADMIN_PERMISSION,
+      PreviewUrlGeneratorInterface::PREVIEW_PERMISSION,
+      'administer workspaces',
+    ]);
+    \assert($workspace_admin instanceof User);
+
+    $bearers = [
+      'owner' => $this->exchangeAssertionForToken('campaign'),
+      'workspace administrator' => $this->exchangeAssertionForToken('campaign', $workspace_admin),
+    ];
+
+    $switches = [];
+    $this->container->get(EventDispatcherInterface::class)->addListener(
+      WorkspaceSwitchEvent::class,
+      static function (WorkspaceSwitchEvent $event) use (&$switches): void {
+        $workspace = $event->getWorkspace();
+        if ($workspace !== NULL) {
+          $switches[] = [$workspace->id(), $workspace->access('view')];
+        }
+      },
+    );
+
+    foreach ($bearers as $editor_case => $bearer) {
+      foreach ([
+        'content API' => fn (): Response => $this->renderContentPath('/page/' . $page->id(), bearerToken: $bearer),
+        'entity endpoint' => fn (): Response => $this->bearerRequest(CanvasEntityController::API_PATH . '?' . http_build_query([
+          'type' => $page->getEntityTypeId(),
+          'id' => $page->id(),
+        ]), $bearer),
+      ] as $endpoint_case => $render) {
+        $case = "$editor_case, $endpoint_case";
+        $this->resetNegotiatedWorkspace();
+        $this->setCurrentAccount(new AnonymousUserSession());
+        $switches = [];
+        $response = $render();
+        self::assertStringContainsString('Campaign component heading', (string) $response->getContent(), $case);
+        self::assertContains(['campaign', TRUE], $switches, $case);
+        self::assertNotContains(['campaign', FALSE], $switches, $case);
+      }
+    }
+  }
+
+  /**
+   * Stages a draft of the page in a "campaign" workspace.
+   *
+   * The draft's title is "Campaign draft title", and its component heading is
+   * "Campaign component heading".
+   */
+  private function stageCampaignDraft(Page $page, int $owner_uid): void {
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => $owner_uid,
+    ])->save();
+    $workspace_manager = $this->container->get(WorkspaceManagerInterface::class);
+    \assert($workspace_manager instanceof WorkspaceManagerInterface);
+    $workspace_manager->executeInWorkspace('campaign', function () use ($page): void {
+      $draft = clone $page;
+      $draft->set('title', 'Campaign draft title');
+      $draft->setComponentTree([[
+        'uuid' => self::COMPONENT_UUID,
+        'component_id' => self::COMPONENT_ID,
+        'inputs' => ['heading' => 'Campaign component heading'],
+      ],
+      ]);
+      $this->container->get(AutoSaveManager::class)->saveEntity($draft);
+    });
+    $workspace_manager->switchToLive();
+  }
+
+  /**
+   * Sends a GET request with a bearer token.
+   */
+  private function bearerRequest(string $uri, string $bearer): Response {
+    $request = Request::create($uri);
+    $request->headers->set('Authorization', 'Bearer ' . $bearer);
+    return $this->request($request);
+  }
+
+  /**
+   * Clears the workspace manager's cached active workspace between requests.
+   *
+   * Production handles each request in a fresh process, so negotiation runs
+   * per request. The kernel harness reuses one manager across the exchange
+   * and the render, so its cached resolution must be cleared to let the
+   * render negotiate from its own bearer token. Workspace access results are
+   * cached per user ID, which the token account shares with its user, so
+   * they are cleared too.
+   */
+  private function resetNegotiatedWorkspace(): void {
+    $manager = $this->container->get(WorkspaceManagerInterface::class);
+    \assert($manager instanceof WorkspaceManagerInterface);
+    $ref = new \ReflectionProperty($manager, 'activeWorkspace');
+    $ref->setValue($manager, NULL);
+    $this->container->get(EntityTypeManagerInterface::class)
+      ->getAccessControlHandler('workspace')
+      ->resetCache();
+  }
+
+  /**
+   * Issues an assertion in a workspace and exchanges it for an access token.
+   *
+   * @param string|null $workspace
+   *   A workspace ID to issue in, or NULL to issue on Live.
+   * @param \Drupal\user\UserInterface|null $user
+   *   The user to issue for, or NULL for the editor.
+   *
+   * @return string
+   *   The bearer access token (a signed JWT whose "jti" names the token).
+   */
+  private function exchangeAssertionForToken(?string $workspace = NULL, ?UserInterface $user = NULL): string {
+    $issue = fn (): string => $this->container->get(PreviewAssertionFactoryInterface::class)
+      ->issue($user ?? $this->editor, '/page/1', 'rel:working-copy');
+    $assertion = $workspace === NULL
+      ? $issue()
+      : $this->container->get(WorkspaceManagerInterface::class)->executeInWorkspace($workspace, $issue);
+    $request = Request::create(Url::fromRoute('oauth2_token.token')->toString(), 'POST', [
+      'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      'assertion' => $assertion,
+      'client_id' => PreviewAssertionFactory::CLIENT_ID,
+    ]);
+    $response = $this->request($request);
+    self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $body = \json_decode((string) $response->getContent(), TRUE);
+    self::assertIsArray($body);
+    self::assertIsString($body['access_token']);
+    return $body['access_token'];
   }
 
   /**
@@ -1852,6 +2231,8 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
           ],
           'langcode' => 'en',
         ],
+        // No workspace preview is active on this anonymous content request.
+        'workspace' => NULL,
       ],
     ], self::responseData($without_entity));
 
@@ -2731,14 +3112,19 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
    *   Optional editor preview context.
    * @param string|null $capabilities
    *   Optional comma-separated client capability tokens.
+   * @param string|null $bearerToken
+   *   Optional bearer token sent in the Authorization header.
    */
-  private function renderContentPath(string $request_uri, array $preview_context = [], ?string $capabilities = NULL): CacheableJsonResponse {
+  private function renderContentPath(string $request_uri, array $preview_context = [], ?string $capabilities = NULL, ?string $bearerToken = NULL): CacheableJsonResponse {
     $request = Request::create(
       '/canvas/content-api?' . http_build_query([
         'requestUri' => $request_uri,
         ...$preview_context,
       ]),
     );
+    if ($bearerToken !== NULL) {
+      $request->headers->set('Authorization', 'Bearer ' . $bearerToken);
+    }
     if ($capabilities !== NULL) {
       $request->headers->set(
         CanvasClientCapabilities::CAPABILITIES_HEADER,

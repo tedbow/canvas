@@ -129,6 +129,9 @@ final class CanvasEntityController {
 
     $cacheability->addCacheContexts([
       HeadlessContentFormatCacheContext::CACHE_CONTEXT_ID,
+      // The negotiated preview workspace selects draft revisions, so the
+      // response varies by it. 'live' when no workspace preview is active.
+      'workspace',
     ]);
 
     $response = new CacheableJsonResponse([

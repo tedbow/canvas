@@ -40,6 +40,10 @@ canvas_headless.assertion:
   options:
     no_cache: TRUE
     _auth: ['cookie']
+    # Mints the active workspace into the assertion, so the client names its
+    # workspace.
+    # @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+    canvas_requires_workspace: true
 
 # Standalone-tab renewal: a top-level navigation (the one request shape that
 # still carries Drupal's SameSite=Lax session cookie from another site) that

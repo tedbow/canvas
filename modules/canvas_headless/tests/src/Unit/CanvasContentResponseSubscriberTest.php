@@ -7,6 +7,7 @@ namespace Drupal\Tests\canvas_headless\Unit;
 // cspell:ignore Fpage Fdestination Fuser Flogin
 
 use Drupal\canvas\CanvasClientCapabilities;
+use Drupal\canvas_headless\CanvasContentApiRequestMatcher;
 use Drupal\canvas_headless\CanvasContentProblemResponse;
 use Drupal\canvas_headless\Controller\CanvasEntityController;
 use Drupal\canvas_headless\EventSubscriber\CanvasContentResponseSubscriber;
@@ -633,7 +634,7 @@ final class CanvasContentResponseSubscriberTest extends UnitTestCase {
     $container = new DrupalContainerBuilder();
     (new YamlFileLoader($container))->load(\dirname(__DIR__, 3) . '/canvas_headless.services.yml');
     $container->set('test.default_request_policy', $request_policy);
-    $container->set(DisallowCanvasContentApiRequests::class, new DisallowCanvasContentApiRequests());
+    $container->set(DisallowCanvasContentApiRequests::class, new DisallowCanvasContentApiRequests(new CanvasContentApiRequestMatcher(NULL)));
     $container->register('page_cache_request_policy', ChainRequestPolicy::class)
       ->addMethodCall('addPolicy', [new Reference('test.default_request_policy')])
       ->addTag('service_collector', ['tag' => 'page_cache_request_policy', 'call' => 'addPolicy']);

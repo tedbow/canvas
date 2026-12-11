@@ -17,10 +17,15 @@ import { parsePreviewRequest, withPreviewContext } from '../preview-context';
 import { getSessionToken } from '../token';
 
 import type { DraftData } from '../draft-data';
-import type { Page, PageRedirect, PageResult } from '../page';
+import type { CanvasContext, Page, PageRedirect, PageResult } from '../page';
 import type { PreviewContext } from '../preview-context';
 
-type ContentApiPage = Omit<Page, 'isPreview'>;
+type ContentApiPage = Omit<
+  Page,
+  'isPreview' | 'renderedWorkspace' | 'workspaceMismatch'
+> & {
+  context?: CanvasContext & { workspace?: unknown };
+};
 
 /**
  * Fetches a page by its Drupal request URI (e.g. `/node/4?view=full`).
@@ -116,9 +121,25 @@ export async function fetchPage(
   // Sites running a Canvas version that predates the context API answer
   // without `context`; components then see missing context rather than
   // fabricated values.
+  const responseContext = raw.context ?? { page: null, site: null };
+  // The workspace Drupal rendered, when it reported one. Drupal refuses a
+  // workspace it can't activate with 403, which returned null above. A
+  // response rendered without the session's workspace reports null here.
+  const renderedWorkspace =
+    typeof responseContext.workspace === 'string'
+      ? responseContext.workspace
+      : null;
+  const workspaceMismatch =
+    liveDraft &&
+    draftData?.workspace !== undefined &&
+    renderedWorkspace !== draftData.workspace;
   return {
     ...raw,
-    context: raw.context ?? { page: null, site: null },
+    context: responseContext,
     isPreview: liveDraft && raw.route.managedByCanvas,
+    // Only surfaced when the content API reported a workspace (or a workspace
+    // preview rendered without it), so other responses are unchanged.
+    ...(renderedWorkspace !== null ? { renderedWorkspace } : {}),
+    ...(workspaceMismatch ? { workspaceMismatch: true } : {}),
   };
 }

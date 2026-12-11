@@ -111,7 +111,8 @@ class PreviewAssertionFactoryTest extends CanvasKernelTestBase {
     $this->assertSame('activation', $claims->get('use'));
     $this->assertSame('rel:working-copy', $claims->get('resourceVersion'));
     $this->assertFalse($claims->has('previewContext'));
-    $this->assertStringEndsWith('/canvas-headless/renew', $claims->get('renewUrl'));
+    // With no workspace active, renewal stays in Main.
+    $this->assertStringEndsWith('/canvas-headless/renew?staging_workspace=canvas_default', $claims->get('renewUrl'));
     $this->assertNotEmpty($claims->get('jti'));
 
     // The lifetime equals the configured assertion expiration.
