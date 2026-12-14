@@ -62,6 +62,8 @@ Options passed through to run-tests.sh (parallel mode):
                       PHPUnit-Unit
                       PHPUnit-Kernel
                       PHPUnit-Functional
+                    On Drupal 12 and later, these are converted to the
+                    new names (unit, kernel, functional).
   <directory>       Run tests in a specific directory (parallel via run-tests.sh)
 
 Options passed through to phpunit directly (single-file mode):
@@ -71,6 +73,8 @@ Options passed through to phpunit directly (single-file mode):
 Environment:
   Copy .env.defaults to .env and edit to override environment variables
   such as SIMPLETEST_BASE_URL, SIMPLETEST_DB, DRUPAL_TEST_CONCURRENCY.
+  DRUPAL_TEST_CONCURRENCY defaults to the number of CPUs available: the
+  container's CPU quota if it has one, otherwise the online CPUs.
 
 With DDEV:
   ddev exec -d /var/www/html/modules/contrib/canvas composer run phpunit
@@ -113,8 +117,50 @@ if [ -n "$PHPUNIT_DIRECT_FILE" ]; then
   exec php "$DRUPAL_WEB_ROOT/vendor/bin/phpunit" --configuration "$(pwd)" "$PHPUNIT_DIRECT_FILE" "${PASSTHROUGH_ARGS[@]}"
 fi
 
+# Prints the number of CPUs this process may use: the cgroup CPU quota when a
+# container sets one, otherwise the number of online CPUs. Inside a container,
+# getconf reports the host's CPUs, not the container's share.
+available_cpus() {
+  local cpus quota period
+  cpus=$(getconf _NPROCESSORS_ONLN)
+  if [ -r /sys/fs/cgroup/cpu.max ]; then
+    # cgroup v2: "<quota> <period>", or "max <period>" without a quota.
+    read -r quota period < /sys/fs/cgroup/cpu.max
+  elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] && [ -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]; then
+    # cgroup v1: a quota of -1 means no quota.
+    quota=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us)
+    period=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us)
+  fi
+  if [[ "$quota" =~ ^[0-9]+$ ]] && [[ "$period" =~ ^[0-9]+$ ]] && [ "$period" -gt 0 ]; then
+    # Round up, and never exceed the online CPUs.
+    quota=$(( (quota + period - 1) / period ))
+    [ "$quota" -ge 1 ] && [ "$quota" -lt "$cpus" ] && cpus=$quota
+  fi
+  echo "$cpus"
+}
+
+CONCURRENCY="${DRUPAL_TEST_CONCURRENCY:-$(available_cpus)}"
+
 DRUPAL_VERSION=$(sed -n "s/.*const VERSION = '\([^']*\)'.*/\1/p" "$DRUPAL_WEB_ROOT/core/lib/Drupal.php")
-DRUPAL_MINOR=$(echo "$DRUPAL_VERSION" | cut -d. -f1,2)
+DRUPAL_MAJOR=$(echo "$DRUPAL_VERSION" | cut -d. -f1)
+
+# Converts old test type names to the ones Drupal 12 uses, like "PHPUnit-Unit"
+# to "unit" and "PHPUnit-FunctionalJavascript" to "functional-javascript".
+# Drupal 11 only accepts the old names when --directory is used, which this
+# script always does.
+# @see https://www.drupal.org/project/drupal/issues/3581399
+convert_test_types() {
+  echo "$1" | sed -e 's/PHPUnit-//g' -e 's/\([a-z]\)\([A-Z]\)/\1-\2/g' | tr '[:upper:]' '[:lower:]'
+}
+
+# @todo Remove this, and use the new test type names everywhere, once Canvas requires Drupal 12.
+if [ "$DRUPAL_MAJOR" -ge 12 ]; then
+  for i in "${!PASSTHROUGH_ARGS[@]}"; do
+    if [[ "${PASSTHROUGH_ARGS[$i]}" == *PHPUnit-* ]]; then
+      PASSTHROUGH_ARGS[$i]=$(convert_test_types "${PASSTHROUGH_ARGS[$i]}")
+    fi
+  done
+fi
 
 RUN_TESTS_ARGS=(
   php "$DRUPAL_WEB_ROOT/core/scripts/run-tests.sh"
@@ -123,7 +169,7 @@ RUN_TESTS_ARGS=(
   --dburl "$SIMPLETEST_DB"
   --sqlite "/tmp/run-tests.sqlite"
   # @see https://stackoverflow.com/a/64571679
-  --concurrency "${DRUPAL_TEST_CONCURRENCY:-$(getconf _NPROCESSORS_ONLN)}"
+  --concurrency "$CONCURRENCY"
   --color
   --verbose
   --xml "$(pwd)/test-results"
@@ -131,11 +177,32 @@ RUN_TESTS_ARGS=(
   "${PASSTHROUGH_ARGS[@]}"
 )
 
-# This can be removed when we stop supporting 11.2, --phpunit-configuration
-# isn't an option until 11.3.
-if [[ "$DRUPAL_MINOR" != "11.2" ]]; then
-  RUN_TESTS_ARGS+=(--phpunit-configuration "$(pwd)")
+PHPUNIT_CONFIGURATION="$(pwd)"
+# Some tests need contrib projects that don't support Drupal 12 yet: the
+# canvas_ai, canvas_headless and canvas_oauth submodules, which declare only
+# Drupal 11 compatibility, and the TMGMT integration. On Drupal 12, a copy of
+# the PHPUnit configuration excludes their test groups. The copy is in this
+# directory, so its relative paths work.
+# @todo Remove each group once its contrib dependencies support Drupal 12.
+if [[ "$DRUPAL_MAJOR" -ge 12 ]]; then
+  SOURCE_CONFIGURATION="phpunit.xml"
+  [[ -f "$SOURCE_CONFIGURATION" ]] || SOURCE_CONFIGURATION="phpunit.xml.dist"
+  PHPUNIT_CONFIGURATION="$(pwd)/phpunit.drupal12.xml"
+  {
+    sed '/<\/phpunit>/d' "$SOURCE_CONFIGURATION"
+    printf '%s\n' \
+      '    <groups>' \
+      '        <exclude>' \
+      '            <group>canvas_ai</group>' \
+      '            <group>canvas_headless</group>' \
+      '            <group>canvas_oauth</group>' \
+      '            <group>canvas_tmgmt</group>' \
+      '        </exclude>' \
+      '    </groups>' \
+      '</phpunit>'
+  } > "$PHPUNIT_CONFIGURATION"
 fi
+RUN_TESTS_ARGS+=(--phpunit-configuration "$PHPUNIT_CONFIGURATION")
 
 # If the database is PostgreSQL pre-create the pg_trgm extension in template1
 # so that all test databases cloned from it inherit it automatically. Without
@@ -164,7 +231,7 @@ if [[ "$SIMPLETEST_DB" == pgsql://* ]]; then
   PGPASSWORD="$DB_PASS" psql "${PSQL_ARGS[@]}" -d "$DB_NAME" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
 fi
 
-echo "Running with ${DRUPAL_TEST_CONCURRENCY:-$(getconf _NPROCESSORS_ONLN)} parallel workers"
+echo "Running with $CONCURRENCY parallel workers"
 
 if [ -z "$DRUPAL_TEST_WEBSERVER_USER" ]; then
   "${RUN_TESTS_ARGS[@]}"

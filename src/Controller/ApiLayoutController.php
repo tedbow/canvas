@@ -34,6 +34,7 @@ use Drupal\Core\Entity\EntityPublishedInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
+use Drupal\Core\Extension\ThemeHandlerInterface;
 use Drupal\Core\File\FileUrlGeneratorInterface;
 use Drupal\Core\Form\FormBuilderInterface;
 use Drupal\Core\Language\LanguageInterface;
@@ -89,13 +90,14 @@ final class ApiLayoutController {
     private readonly AccountProxyInterface $currentUser,
     private readonly FileUrlGeneratorInterface $fileUrlGenerator,
     private readonly PageVariantResolver $pageVariantResolver,
+    private readonly ThemeHandlerInterface $themeHandler,
     // The synchronizer belongs to content_translation, an optional dependency,
     // so it is NULL when that module is not installed.
     // @see \Drupal\canvas\CanvasServiceProvider
     private readonly ?FieldTranslationSynchronizerInterface $translationSynchronizer = NULL,
   ) {
     $theme = $this->themeManager->getActiveTheme()->getName();
-    $theme_regions = system_region_list($theme);
+    $theme_regions = $this->themeHandler->getTheme($theme)->listAllRegions();
 
     // Component trees are wrapped in `nodeType: region` nodes in the
     // client-side representation. Build their IDs and labels from the active
@@ -312,7 +314,6 @@ final class ApiLayoutController {
       // up its version there.
       // A config import can delete the marker. It is recreated from the
       // module's install config.
-      // @see canvas_post_update_0032_install_empty_slot_marker()
       $empty_slot_marker = Marker::ensureComponent(Marker::EMPTY_SLOT_LOCAL_ID);
       $data['emptySlotMarkerType'] = $empty_slot_marker->id() . '@' . $empty_slot_marker->getActiveVersion();
     }
@@ -1274,13 +1275,15 @@ final class ApiLayoutController {
    * Computes each exposed slot's template default content, as data.
    *
    * The client copies a default (with fresh UUIDs) when the entity overrides
-   * the slot. A slot without default content maps to NULL and is never
-   * inherited.
+   * the slot. Props linked to entity fields (or otherwise not allowed in the
+   * entity's own component tree) are replaced by static values: what they
+   * evaluate to for the edited entity. A slot without default content maps to
+   * NULL and is never inherited.
    *
    * @param \Drupal\canvas\Entity\ContentTemplate $template
    *   The applicable content template.
    * @param \Drupal\Core\Entity\FieldableEntityInterface $entity
-   *   The edited entity, used as the host for dynamic prop resolution.
+   *   The edited entity, used as the host for resolving linked props.
    *
    * @return array<string, array{layout: array<int, mixed>, model: array<string, mixed>}|null>
    *   For each exposed slot (keyed by backing field name): the default
@@ -1296,6 +1299,7 @@ final class ApiLayoutController {
       }
       $list = $this->createDanglingComponentTreeItemList($entity);
       $list->setValue(\array_values($rows));
+      $list->replaceLinkedInputsWithStaticValues($entity);
       $built = $list->getClientSideRepresentation($entity);
       $defaults[$field_name] = [
         'layout' => $built['layout'],

@@ -5,15 +5,13 @@ declare(strict_types=1);
 namespace Drupal\Tests\canvas_ai\Kernel\Agents;
 
 use Drupal\ai\Service\FunctionCalling\ExecutableFunctionCallInterface;
+use Drupal\Component\Serialization\Yaml;
 use Drupal\Core\Config\Entity\ConfigEntityInterface;
 use Drupal\Core\Config\TypedConfigManagerInterface;
-use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
-use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
-use Symfony\Component\Yaml\Yaml;
 
 /**
  * Tests the drupal_canvas_page_agent config entity and its tools.
@@ -51,11 +49,6 @@ final class DrupalCanvasPageAgentConfigTest extends CanvasKernelTestBase {
   protected function setUp(): void {
     parent::setUp();
     $this->installConfig(['canvas_ai']);
-    // A real module install, so the agent entity ships from config/install.
-    $this->container->get(ModuleInstallerInterface::class)->install(['canvas_dev_ai']);
-    $container = \Drupal::getContainer();
-    \assert($container instanceof ContainerBuilder);
-    $this->container = $container;
   }
 
   /**
@@ -65,7 +58,7 @@ final class DrupalCanvasPageAgentConfigTest extends CanvasKernelTestBase {
     $agent = $this->container->get(EntityTypeManagerInterface::class)
       ->getStorage('ai_agent')
       ->load(self::AGENT_ID);
-    $this->assertInstanceOf(ConfigEntityInterface::class, $agent, 'The dev page builder agent entity exists.');
+    $this->assertInstanceOf(ConfigEntityInterface::class, $agent, 'The page builder agent entity exists.');
 
     $this->assertSame('Drupal Canvas Page Agent', (string) $agent->label());
     $this->assertSame(50, $agent->get('max_loops'));
@@ -89,7 +82,7 @@ final class DrupalCanvasPageAgentConfigTest extends CanvasKernelTestBase {
     // Both `get_component_context` and `get_current_layout` tools are marked as
     // default information tools, and neither has `available_on_loop`
     // configured.
-    $information_tools = Yaml::parse($agent->get('default_information_tools'));
+    $information_tools = Yaml::decode($agent->get('default_information_tools'));
     $catalog = $information_tools['available_components'];
     $this->assertSame('canvas_ai:get_component_context', $catalog['tool']);
     $this->assertSame(['catalog_only' => TRUE], $catalog['parameters']);

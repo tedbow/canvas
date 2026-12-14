@@ -53,7 +53,6 @@ use Drupal\Core\File\FileUrlGeneratorInterface;
 use Drupal\Core\GeneratedUrl;
 use Drupal\Core\Http\Exception\CacheableAccessDeniedHttpException;
 use Drupal\Core\Language\LanguageManagerInterface;
-use Drupal\Core\Render\AttachmentsInterface;
 use Drupal\Core\Render\Component\Exception\InvalidComponentException;
 use Drupal\Core\StreamWrapper\StreamWrapperInterface;
 use Drupal\Core\StreamWrapper\StreamWrapperManagerInterface;
@@ -74,13 +73,13 @@ use Drupal\node\Entity\Node;
 use Drupal\node\Entity\NodeType;
 use Drupal\node\NodeInterface;
 use Drupal\Tests\canvas\Kernel\BrokenPluginManagerInterface;
-use Drupal\Tests\canvas\Kernel\Traits\CacheBustingTrait;
+use Drupal\Tests\canvas\Kernel\Traits\ViteAssetManifestTrait;
 use Drupal\Tests\canvas\Traits\ComponentTreeItemInstantiatorTrait;
 use Drupal\Tests\canvas\Traits\CreateTestJsComponentTrait;
-use Drupal\text\TextProcessed;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Depends;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\TestWith;
 
@@ -96,7 +95,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 #[Group('JavaScriptComponents')]
 final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
 
-  use CacheBustingTrait;
+  use ViteAssetManifestTrait;
   use CreateTestJsComponentTrait;
   use ComponentTreeItemInstantiatorTrait;
 
@@ -177,7 +176,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
     $this->generateComponentConfig();
 
     // ⚠️ It is impossible to create ineligible JavaScriptComponent config entities!
-    // @see \Drupal\Tests\canvas\Kernel\Config\JavaScriptComponentValidationTest::providerTestEntityShapes()
+    // @see \Drupal\Tests\canvas\Kernel\Config\JavaScriptComponentValidationTest::entityShapesCases()
     self::assertSame([], $this->findIneligibleComponents(JsComponent::SOURCE_PLUGIN_ID, 'canvas_test_code_components'));
     $expected_js_component_ids = \array_keys(self::getExpectedSettings());
     $js_components = $this->findCreatedComponentConfigEntities(JsComponent::SOURCE_PLUGIN_ID, 'canvas_test_code_components');
@@ -216,13 +215,12 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
     // sufficient, everything beyond that is covered by PropShapeRepositoryTest.
     // @see \Drupal\Tests\canvas\Kernel\PropShapeRepositoryTest::testPropShapesYieldWorkingStaticPropSources()
     // @see \Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase
-    $components = $this->componentStorage->loadMultiple($component_ids);
+    $components = Component::loadMultiple($component_ids);
     foreach ($components as $component_id => $component) {
       // Use reflection to test the private ::getDefaultStaticPropSource() method.
       \assert($component instanceof Component);
       $source = $component->getComponentSource();
       $private_method = new \ReflectionMethod($source, 'getDefaultStaticPropSource');
-      $private_method->setAccessible(TRUE);
       foreach (\array_keys($settings[$component_id]['prop_field_definitions']) as $prop) {
         $static_prop_source = $private_method->invoke($source, $prop, TRUE);
         $this->assertInstanceOf(StaticPropSource::class, $static_prop_source);
@@ -536,8 +534,8 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
   public function testRenderComponentLive(array $component_ids): void {
     $this->assertNotEmpty($component_ids);
 
-    // We need to force the cache busting query to ensure we use it correctly.
-    $this->setCacheBustingQueryString($this->container, '2.1.0-alpha3');
+    // Use a fixed manifest so assertions do not depend on the current build.
+    $this->setViteAssetManifests($this->container);
 
     $rendered = $this->renderComponentsLive(
       $component_ids,
@@ -573,43 +571,18 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
         [
           'rel' => 'modulepreload',
           'fetchpriority' => 'high',
-          'href' => \sprintf('%s/packages/astro-hydration/dist/signals.module.js?2.1.0-alpha3', $module_path),
+          'href' => \sprintf('%s/packages/astro-hydration/dist/preload-helper-12345678.js', $module_path),
         ],
       ],
       [
         [
           'rel' => 'modulepreload',
           'fetchpriority' => 'high',
-          'href' => \sprintf('%s/packages/astro-hydration/dist/preload-helper.js?2.1.0-alpha3', $module_path),
+          'href' => \sprintf('%s/packages/astro-hydration/dist/client-12345678.js', $module_path),
         ],
       ],
     ];
-    $default_imports = [
-      ImportMapResponseAttachmentsProcessor::GLOBAL_IMPORTS => [
-        'preact' => \sprintf('%s/packages/astro-hydration/dist/preact.module.js?2.1.0-alpha3', $module_path),
-        'preact/hooks' => \sprintf('%s/packages/astro-hydration/dist/hooks.module.js?2.1.0-alpha3', $module_path),
-        'react/jsx-runtime' => \sprintf('%s/packages/astro-hydration/dist/jsx-runtime-default.js?2.1.0-alpha3', $module_path),
-        'react' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $module_path),
-        'react-dom' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $module_path),
-        'react-dom/client' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $module_path),
-        'clsx' => \sprintf('%s/packages/astro-hydration/dist/clsx.js?2.1.0-alpha3', $module_path),
-        'class-variance-authority' => \sprintf('%s/packages/astro-hydration/dist/class-variance-authority.js?2.1.0-alpha3', $module_path),
-        'tailwind-merge' => \sprintf('%s/packages/astro-hydration/dist/tailwind-merge.js?2.1.0-alpha3', $module_path),
-        '@/lib/FormattedText' => \sprintf('%s/packages/astro-hydration/dist/FormattedText.js?2.1.0-alpha3', $module_path),
-        'next-image-standalone' => \sprintf('%s/packages/astro-hydration/dist/next-image-standalone.js?2.1.0-alpha3', $module_path),
-        '@/lib/utils' => \sprintf('%s/packages/astro-hydration/dist/utils.js?2.1.0-alpha3', $module_path),
-        '@drupal-api-client/json-api-client' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-client.js?2.1.0-alpha3', $module_path),
-        'drupal-jsonapi-params' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-params.js?2.1.0-alpha3', $module_path),
-        '@/lib/jsonapi-utils' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-utils.js?2.1.0-alpha3', $module_path),
-        '@/lib/drupal-utils' => \sprintf('%s/packages/astro-hydration/dist/drupal-utils.js?2.1.0-alpha3', $module_path),
-        'swr' => \sprintf('%s/packages/astro-hydration/dist/swr.js?2.1.0-alpha3', $module_path),
-        '@drupal-canvas/astro-hydration/hydration-data' => \sprintf('%s/packages/astro-hydration/dist/hydration-data.js?2.1.0-alpha3', $module_path),
-        'drupal-canvas' => \sprintf('%s/packages/astro-hydration/dist/drupal-canvas.js?2.1.0-alpha3', $module_path),
-        'drupal-canvas/react' => \sprintf('%s/packages/astro-hydration/dist/drupal-canvas-react.js?2.1.0-alpha3', $module_path),
-        '@tailwindcss/typography' => \sprintf('%s/packages/astro-hydration/dist/tailwindcss-typography.js?2.1.0-alpha3', $module_path),
-      ],
-      ImportMapResponseAttachmentsProcessor::SCOPED_IMPORTS => [],
-    ];
+    $default_imports = self::expectedViteImportMap($module_path);
 
     $this->assertEquals([
       'js.canvas_test_code_components_captioned_video' => [
@@ -962,11 +935,11 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
   #[TestWith([TRUE, FALSE, "draft", ["canvas__auto_save"]])]
   #[TestWith([TRUE, TRUE, "draft", ["canvas__auto_save"]])]
   public function testRenderJsComponent(bool $preview_requested, bool $auto_save_exists, string $expected_result, array $additional_expected_cache_tags, array $component_ids): void {
-    // We need to force the cache busting query to ensure we use it correctly.
-    $this->setCacheBustingQueryString($this->container, '2.1.0-alpha3');
+    // Use a fixed manifest so assertions do not depend on the current build.
+    $this->setViteAssetManifests($this->container);
 
     $this->generateComponentConfig();
-    foreach ($this->componentStorage->loadMultiple($component_ids) as $component) {
+    foreach (Component::loadMultiple($component_ids) as $component) {
       \assert($component instanceof Component);
       $source = $component->getComponentSource();
       \assert($source instanceof JsComponent);
@@ -1017,16 +990,78 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
     $inputs = [JsComponent::EXPLICIT_INPUT_NAME => ['name' => $name]];
 
     $island = $source->renderComponent($inputs, $source->getSlotDefinitions(), 'test-uuid');
-    // Core >= 11.4.4 exposes a processed-text property's assets, so the filter's
-    // library reaches the component; older core cannot, so it is absent.
+    // Core exposes a processed-text property's assets, so the filter's library
+    // reaches the component.
     // @see \Drupal\text\TextProcessed::getAttachments()
-    // @todo Unconditionally execute the if branch and delete the else branch once Canvas depends on Drupal 11.4.4
-    if (is_a(TextProcessed::class, AttachmentsInterface::class, TRUE)) {
-      self::assertContains('filter/caption', $island['#attached']['library']);
-    }
-    else {
-      self::assertNotContains('filter/caption', $island['#attached']['library'] ?? []);
-    }
+    self::assertContains('filter/caption', $island['#attached']['library']);
+  }
+
+  /**
+   * An optional prop emptied to `''` renders, and reaches the component as is.
+   *
+   * @see https://www.drupal.org/project/canvas/issues/3592347
+   * @legacy-covers ::renderComponent
+   */
+  public function testRenderComponentWithEmptyOptionalProp(): void {
+    JavaScriptComponent::create([
+      'machineName' => 'full_url',
+      'name' => 'Full URL',
+      'status' => TRUE,
+      'props' => [
+        'link' => [
+          'type' => 'string',
+          'format' => 'uri',
+          'title' => 'Link',
+          'examples' => ['https://example.com'],
+        ],
+      ],
+      'required' => [],
+      'js' => ['original' => '', 'compiled' => ''],
+      'css' => ['original' => '', 'compiled' => ''],
+      'dataDependencies' => [],
+    ])->save();
+    $source = Component::load('js.full_url')?->getComponentSource();
+    self::assertInstanceOf(JsComponent::class, $source);
+
+    // `''` violates `format: uri`, but the prop is optional.
+    $inputs = [JsComponent::EXPLICIT_INPUT_NAME => ['link' => new EvaluationResult('')]];
+    $build = $source->renderComponent($inputs, $source->getSlotDefinitions(), 'test-uuid');
+    self::assertSame('', $build['#props']['link'] ?? NULL);
+  }
+
+  /**
+   * A required prop emptied to `''` still fails validation when rendering.
+   *
+   * @see https://www.drupal.org/project/canvas/issues/3592347
+   * @see \Drupal\canvas\Validation\EmptyOptionalPropsComponentValidator
+   * @legacy-covers ::renderComponent
+   */
+  public function testRenderComponentWithEmptyRequiredProp(): void {
+    JavaScriptComponent::create([
+      'machineName' => 'required_full_url',
+      'name' => 'Required full URL',
+      'status' => TRUE,
+      'props' => [
+        'link' => [
+          'type' => 'string',
+          'format' => 'uri',
+          'title' => 'Link',
+          'examples' => ['https://example.com'],
+        ],
+      ],
+      'required' => ['link'],
+      'js' => ['original' => '', 'compiled' => ''],
+      'css' => ['original' => '', 'compiled' => ''],
+      'dataDependencies' => [],
+    ])->save();
+    $source = Component::load('js.required_full_url')?->getComponentSource();
+    self::assertInstanceOf(JsComponent::class, $source);
+
+    // `''` violates `format: uri`, and the prop is required.
+    $inputs = [JsComponent::EXPLICIT_INPUT_NAME => ['link' => new EvaluationResult('')]];
+    $this->expectException(InvalidComponentException::class);
+    $this->expectExceptionMessage('Invalid URL format. The provided value is: "".');
+    $source->renderComponent($inputs, $source->getSlotDefinitions(), 'test-uuid');
   }
 
   /**
@@ -1702,6 +1737,10 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
    * {@inheritdoc}
    */
   public static function providerRenderComponentFailure(): \Generator {
+    // Drupal 11.5 changed core's component metadata schema, which shortened
+    // the JSON Schema error message for invalid values.
+    // @see https://www.drupal.org/i/3554720
+    $or_an_object = version_compare(\Drupal::VERSION, '11.5', '>=') ? '' : ' or an object';
     $component_id = JsComponent::componentIdFromJavascriptComponentId('canvas_test_code_components_with_props');
     yield "JS Component with valid props, without exception" => [
       'component_id' => $component_id,
@@ -1763,11 +1802,11 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
         'name' => 'Tilly',
       ],
       'expected_validation_errors' => [
-        \sprintf('2.inputs.%s.age', self::UUID_CRASH_TEST_DUMMY) => 'String value found, but an integer or an object is required. The provided value is: "It\'s rude to ask".',
+        \sprintf('2.inputs.%s.age', self::UUID_CRASH_TEST_DUMMY) => 'String value found, but an integer' . $or_an_object . ' is required. The provided value is: "It\'s rude to ask".',
       ],
       'expected_exception' => [
         'class' => InvalidComponentException::class,
-        'message' => 'String value found, but an integer or an object is required.',
+        'message' => 'String value found, but an integer' . $or_an_object . ' is required.',
       ],
       'expected_output_selector' => NULL,
     ];
@@ -2142,7 +2181,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_captioned_video' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="Captioned video"][props*="bird_vertical"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2234,7 +2273,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_interactive' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="Interactive"][props*="name"][props*="Count"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => [
@@ -2266,7 +2305,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_using_drupalsettings_get_site_data' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="Using drupalSettings getSiteData"][props="{}"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2276,7 +2315,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_using_drupalsettings_get_theme_assets' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="Using drupalSettings getThemeAssets"][props="{}"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2286,7 +2325,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_using_get_page_data' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="Using drupalSettings getPageData"][props="{}"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2296,7 +2335,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_using_imports' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="using imports"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2306,7 +2345,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_vanilla_image' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="Vanilla Image"][props*="placehold.co"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2357,7 +2396,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_array_enums' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="With array enums"][props*="sizes"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => [
@@ -2399,7 +2438,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_array_props' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="With array props"][props*="tags"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2536,7 +2575,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_enums' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="With enums"][props*="red"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => [
@@ -2601,7 +2640,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_link_prop' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="My Code Component Link"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2650,7 +2689,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_no_props' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="With no props"][props="{}"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2660,7 +2699,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_props' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="With props"][props*="name"][props*="Canvas"][props*="age"][props*="40"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => ['slots' => []],
@@ -2699,7 +2738,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
       'js.canvas_test_code_components_with_slots' => [
         'expected_output_selectors' => [
           'canvas-island[opts*="With slot"][props*="name"][props*="Name"]',
-          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client.js"]',
+          'script[blocking="render"][src*="/packages/astro-hydration/dist/canvas-client-12345678.js"]',
         ],
         'source' => 'Code component',
         'metadata' => [
@@ -2741,6 +2780,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
    */
   #[Depends('testDiscovery')]
   public function testGetClientSideInfo(array $component_ids): void {
+    $this->setViteAssetManifests($this->container);
     parent::testGetClientSideInfo($component_ids);
 
     // Grab one of the test components.
@@ -2823,7 +2863,6 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
 
     // Deletion is prevented by the access handler.
     $js_component = $source->getJavaScriptComponent();
-    // @phpstan-ignore-next-line argument.type
     $access = $js_component->access('delete', $this->createUser([JavaScriptComponent::ADMIN_PERMISSION]), return_as_object: TRUE);
     self::assertEquals(
       (new AccessResultForbidden('This code component is in use in a default revision and cannot be deleted.'))->addCacheContexts(['user.permissions']),
@@ -4005,6 +4044,10 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
   /**
    * Multi-valued fields of a referenced entity resolve to lists in a payload.
    *
+   * Some data sets deliberately build expressions whose branches exclude a
+   * target bundle, which triggers a deprecation. That is what those cases
+   * need.
+   *
    * One pick on a multi-valued field resolves to a list of values, or to a
    * list of nested objects (each with its own `__type`) for a reference. Two
    * or more picks on one multi-valued field resolve to one object per field
@@ -4029,6 +4072,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
    *
    * @see \Drupal\canvas\Plugin\Canvas\ComponentSource\JsComponent::buildReferencePayload()
    */
+  #[IgnoreDeprecations]
   #[DataProvider('providerContentEntityReferencePayloadResolvesMultiValuedFields')]
   public function testContentEntityReferencePayloadResolvesMultiValuedFields(array $expressions, array $expected, array $expected_cache_tag_fixtures, bool $delete_news_a): void {
     $fixtures = $this->setUpContentEntityReferenceFixtures();
@@ -4465,6 +4509,9 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
   /**
    * A referenced bundle with no matching branch yields a `__type`-only payload.
    *
+   * The expression's branches deliberately exclude a target bundle, so
+   * constructing it triggers a deprecation. That is what this test needs.
+   *
    * When `target_bundles` is wider than the bundles the expression branches on,
    * an entity of an un-branched bundle still resolves; its payload is then a
    * `__type`-only object (no picks), distinguishing it from a missing reference
@@ -4477,6 +4524,7 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
    *
    * @see \Drupal\canvas\Plugin\Canvas\ComponentSource\JsComponent::buildReferencePayload()
    */
+  #[IgnoreDeprecations]
   public function testMultiTargetBundleReferenceUnmatchedBundle(): void {
     $fixtures = $this->setUpContentEntityReferenceFixtures();
 
@@ -4819,7 +4867,6 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
     // case (which evaluates against `host_news.uid`). Setting it
     // unconditionally is harmless to other cases.
     $owner_user = $this->createUser([], 'Owner Of Host Node');
-    self::assertNotFalse($owner_user);
 
     $host_news = Node::create([
       'type' => 'news_item',
@@ -4837,7 +4884,6 @@ final class JsComponentTest extends JsonSchemaPropsComponentSourceBaseTestBase {
     }
 
     $referenced_user = $this->createUser([], 'Some Fan');
-    self::assertNotFalse($referenced_user);
 
     // Same fixture pattern as
     // JavascriptComponentStorageTest::testComponentEntityCreation().

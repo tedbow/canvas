@@ -140,17 +140,15 @@ final class EditComponentJs extends FunctionCallBase implements ExecutableFuncti
       $explicitly_marked_required_props = [];
       if (\is_array($props_array)) {
         foreach ($props_array as $prop) {
-          if (!empty($prop['id']) && !empty($prop['name']) && !empty($prop['type']) && !empty($prop['example'])) {
+          if (!empty($prop['id']) && !empty($prop['name']) && !empty($prop['type']) && \array_key_exists('example', $prop)) {
             $transformed = [
               'title' => $prop['name'],
               'type' => $prop['type'],
               'examples' => [$prop['example']],
             ];
-            // 'contentMediaType' (with optional 'x-formatting-context') is what
-            // marks a string prop as formatted/rich text in Canvas; it must be
-            // preserved or the prop is stored as plain text.
-            // @see \Drupal\canvas\PropShape\PropShape
-            foreach (['format', '$ref', 'enum', 'contentMediaType', 'x-formatting-context'] as $optional) {
+            // Keep the schema keys that set the Canvas prop type, such as
+            // formatted text or a color.
+            foreach (self::PROP_SCHEMA_KEYS as $optional) {
               if (isset($prop[$optional])) {
                 $transformed[$optional] = $prop[$optional];
               }

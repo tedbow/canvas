@@ -108,6 +108,24 @@ final class CreateComponentTest extends CanvasKernelTestBase {
         'type' => 'number',
         'example' => 5,
       ],
+      [
+        'id' => 'isHidden',
+        'name' => 'Is Hidden',
+        'type' => 'boolean',
+        'example' => FALSE,
+      ],
+      [
+        'id' => 'offset',
+        'name' => 'Offset',
+        'type' => 'integer',
+        'example' => 0,
+      ],
+      [
+        'id' => 'code',
+        'name' => 'Code',
+        'type' => 'string',
+        'example' => '0',
+      ],
     ]);
 
     $tool->setContextValue('component_name', $component_name);
@@ -141,8 +159,23 @@ final class CreateComponentTest extends CanvasKernelTestBase {
         'type' => 'number',
         'examples' => [5],
       ],
+      'isHidden' => [
+        'title' => 'Is Hidden',
+        'type' => 'boolean',
+        'examples' => [FALSE],
+      ],
+      'offset' => [
+        'title' => 'Offset',
+        'type' => 'integer',
+        'examples' => [0],
+      ],
+      'code' => [
+        'title' => 'Code',
+        'type' => 'string',
+        'examples' => ['0'],
+      ],
     ];
-    $this->assertEquals($expected_props, $component_structure['props']);
+    $this->assertSame($expected_props, $component_structure['props']);
     $this->assertEquals(['title'], $component_structure['required']);
     // No slots were supplied, so the slots key is an empty array.
     $this->assertEquals([], $component_structure['slots']);
@@ -239,6 +272,38 @@ final class CreateComponentTest extends CanvasKernelTestBase {
   }
 
   /**
+   * Tests creating a component with the color prop type from PropsSchema.json.
+   *
+   * The code component agent copies its prop types from PropsSchema.json. A
+   * color prop is stored with its '$ref' and 'x-canvas-color-picker'.
+   */
+  public function testCreateComponentWithColorProp(): void {
+    $prop_types = Json::decode((string) file_get_contents(\dirname(__DIR__, 5) . '/src/PropsSchema.json'));
+    $color_types = array_values(array_filter($prop_types, static fn (array $prop_type): bool => $prop_type['derivedType'] === 'color'));
+    $this->assertCount(1, $color_types);
+
+    $tool = $this->functionCallManager->createInstance('ai_agent:create_component');
+    $this->assertInstanceOf(CreateComponent::class, $tool);
+    $tool->setContextValue('component_name', 'Color Component');
+    $tool->setContextValue('js_structure', 'console.log("color");');
+    $tool->setContextValue('css_structure', '');
+    $tool->setContextValue('props_metadata', Json::encode([
+      ['id' => 'backgroundColor', 'name' => 'Background Color'] + $color_types[0],
+    ]));
+    $tool->execute();
+    $result = $tool->getStructuredOutput();
+
+    $this->assertArrayHasKey('component_structure', $result, (string) $tool->getReadableOutput());
+    $this->assertEquals([
+      'title' => 'Background Color',
+      'type' => 'string',
+      'examples' => ['#ffffff'],
+      '$ref' => 'json-schema-definitions://canvas.module/color',
+      'x-canvas-color-picker' => 'kit-and-free',
+    ], $result['component_structure']['props']['backgroundColor']);
+  }
+
+  /**
    * Tests that every error of a create call is reported together.
    *
    * @param array $contexts
@@ -267,6 +332,10 @@ final class CreateComponentTest extends CanvasKernelTestBase {
    *   An array of test cases.
    */
   public static function errorsProvider(): array {
+    // Drupal 11.5 changed core's component metadata schema, which shortened
+    // the JSON Schema error message for invalid values.
+    // @see https://www.drupal.org/i/3554720
+    $or_an_object = version_compare(\Drupal::VERSION, '11.5', '>=') ? '' : ' or an object';
     $heading_prop = Json::encode([
       ['id' => 'heading', 'name' => 'Heading', 'type' => 'string', 'example' => 'Hi'],
     ]);
@@ -376,7 +445,27 @@ final class CreateComponentTest extends CanvasKernelTestBase {
           'css_structure' => '.test { color: red; }',
           'props_metadata' => $invalid_examples,
         ],
-        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string or an object is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer or an object is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
+        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string' . $or_an_object . ' is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer' . $or_an_object . ' is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
+      ],
+      'empty string prop example' => [
+        'contexts' => [
+          'component_name' => 'Invalid Component',
+          'js_structure' => 'console.log("Hello World");',
+          'props_metadata' => Json::encode([
+            ['id' => 'title', 'name' => 'Title', 'type' => 'string', 'example' => ''],
+          ]),
+        ],
+        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure: Prop "title" example value `""` cannot be used as a default.',
+      ],
+      'null prop example' => [
+        'contexts' => [
+          'component_name' => 'Invalid Component',
+          'js_structure' => 'console.log("Hello World");',
+          'props_metadata' => Json::encode([
+            ['id' => 'title', 'name' => 'Title', 'type' => 'string', 'example' => NULL],
+          ]),
+        ],
+        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure.props.title.examples.0: This value should not be null. (code ad32d13f-c3d4-423b-909a-857b961eb720)',
       ],
       'errors in every section are reported together' => [
         'contexts' => [
@@ -404,7 +493,7 @@ final class CreateComponentTest extends CanvasKernelTestBase {
           'props_metadata' => $invalid_examples,
           'slots_metadata' => $cta_content_slot,
         ],
-        'expected_error' => $nothing_applied . ' ## Slot 0 - ' . $cta_content_error . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string or an object is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer or an object is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
+        'expected_error' => $nothing_applied . ' ## Slot 0 - ' . $cta_content_error . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string' . $or_an_object . ' is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer' . $or_an_object . ' is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
       ],
     ];
   }

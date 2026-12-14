@@ -7,6 +7,7 @@ namespace Drupal\canvas\Element;
 use Drupal\Component\Utility\Xss;
 use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Form\EnforcedResponseException;
+use Drupal\Core\Form\Exception\BrokenPostRequestException;
 use Drupal\Core\Form\FormAjaxException;
 use Drupal\Core\Plugin\ContainerFactoryPluginInterface;
 use Drupal\Core\Render\Attribute\RenderElement;
@@ -16,6 +17,7 @@ use Drupal\Core\Render\RenderContext;
 use Drupal\Core\Render\RendererInterface;
 use Drupal\Core\StringTranslation\TranslatableMarkup;
 use Symfony\Component\DependencyInjection\ContainerInterface;
+use Twig\Error\RuntimeError;
 
 /**
  * Defines a render element that provides safety against an exception.
@@ -66,10 +68,24 @@ final class RenderSafeComponentContainer extends RenderElementBase implements Co
         return $this->renderer->render($element['#component']);
       }
       // @todo Remove when https://www.drupal.org/i/2367555 is fixed.
-      catch (EnforcedResponseException | FormAjaxException $e) {
+      catch (EnforcedResponseException | FormAjaxException | BrokenPostRequestException $e) {
+        // BrokenPostRequestException is flow control too: core's guard for an
+        // AJAX form request whose POST body was dropped.
+        // @see \Drupal\Core\Form\EventSubscriber\FormAjaxSubscriber::onException()
         throw $e;
       }
       catch (\Throwable $e) {
+        // Twig wraps exceptions thrown while rendering a template in a
+        // RuntimeError. Unwrap the form control-flow exceptions rethrown
+        // above, so that Ajax form submissions keep working in component
+        // slots.
+        // @todo Remove when https://www.drupal.org/i/2367555 is fixed.
+        if ($e instanceof RuntimeError) {
+          $previous = $e->getPrevious();
+          if ($previous instanceof EnforcedResponseException || $previous instanceof FormAjaxException || $previous instanceof BrokenPostRequestException) {
+            throw $previous;
+          }
+        }
         // In this scenario because rendering fails the context isn't updated or
         // bubbled.
         // TRICKY: depending on where an exception is thrown, it is possible
@@ -91,6 +107,7 @@ final class RenderSafeComponentContainer extends RenderElementBase implements Co
           $element['#component_uuid'] ?? '',
           CacheableMetadata::createFromRenderArray($element['#component']),
         );
+
         // Convey to the caller that this component instance render crashed.
         $element['#render_crashed'] = TRUE;
         return $this->renderer->render($fallback);

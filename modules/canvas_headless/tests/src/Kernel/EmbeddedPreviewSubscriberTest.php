@@ -37,7 +37,6 @@ use Drupal\Tests\node\Traits\ContentTypeCreationTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\Role;
 use Drupal\user\RoleInterface;
-use Drupal\user\UserInterface;
 use Drupal\workspaces\Entity\Workspace;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\Group;
@@ -353,7 +352,10 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
       'status' => FALSE,
     ]);
     $template->save();
-    self::assertSame('simple_page', $this->selectVariant($node)->getPluginId());
+    // A variable, so that PHPStan does not keep this narrowed type for the
+    // same call after the template is enabled.
+    $disabled_template_variant_id = $this->selectVariant($node)->getPluginId();
+    self::assertSame('simple_page', $disabled_template_variant_id);
     $template->enable()->save();
     self::assertSame(EmbeddedHeadlessPreviewPageVariant::PLUGIN_ID, $this->selectVariant($node)->getPluginId());
 
@@ -562,10 +564,6 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
     $other_editor = $this->createUser([...$preview_permissions, 'view own unpublished content']);
     $reader = $this->createUser(['access content', 'view own unpublished content', Page::EDIT_PERMISSION]);
     $page_editor = $this->createUser([...$preview_permissions, Page::EDIT_PERMISSION]);
-    self::assertInstanceOf(UserInterface::class, $author);
-    self::assertInstanceOf(UserInterface::class, $other_editor);
-    self::assertInstanceOf(UserInterface::class, $reader);
-    self::assertInstanceOf(UserInterface::class, $page_editor);
     $author_draft = Node::create([
       'type' => 'article',
       'title' => 'Never published draft',

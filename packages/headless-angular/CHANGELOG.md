@@ -1,5 +1,22 @@
 # @drupal-canvas/headless-angular
 
+## 0.4.0
+
+### Minor Changes
+
+- 664c970: Render saved pattern previews for Library thumbnails.
+
+### Patch Changes
+
+- Updated dependencies [664c970]
+  - @drupal-canvas/headless@0.14.0
+
+## 0.3.1
+
+### Patch Changes
+
+- @drupal-canvas/headless@0.13.1
+
 ## 0.3.0
 
 ### Minor Changes

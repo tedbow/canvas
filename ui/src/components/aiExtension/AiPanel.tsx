@@ -5,7 +5,7 @@ import { selectAiPanelOpen } from '@/features/ui/primaryPanelSlice';
 import { getCanvasSettings } from '@/utils/drupal-globals';
 
 import AiWizard from './AiWizard';
-import AiWizardDev from './AiWizardDev';
+import AiWizardLegacy from './AiWizardLegacy';
 
 import styles from './AiPanel.module.css';
 
@@ -21,7 +21,11 @@ const AiPanel: React.FC<AiPanelProps> = () => {
     >
       <div data-open={isOpen} className={styles.aiPanelContent}>
         {isOpen &&
-          (getCanvasSettings()?.aiDevMode ? <AiWizardDev /> : <AiWizard />)}
+          (getCanvasSettings()?.aiLegacyMode ? (
+            <AiWizardLegacy />
+          ) : (
+            <AiWizard />
+          ))}
       </div>
     </Box>
   );

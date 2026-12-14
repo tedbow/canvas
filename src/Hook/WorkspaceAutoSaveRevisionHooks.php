@@ -80,7 +80,7 @@ final class WorkspaceAutoSaveRevisionHooks {
    * Canvas is uninstalled: core cannot check access to a Main that outlives
    * Canvas.
    *
-   * @see canvas_module_preuninstall()
+   * @see \Drupal\canvas\Hook\AutoSaveHooks::modulePreuninstall()
    * @see \Drupal\canvas\Workspace\CanvasMainWorkspaceProvider
    *
    * @internal

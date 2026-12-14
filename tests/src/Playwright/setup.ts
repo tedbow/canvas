@@ -45,26 +45,29 @@ async function excludeConfigFromSchemaChecking(
   );
 }
 
-export async function setupSite({
-  drupal,
-  modules = [],
-  enableTestExtensions = false,
-}: {
-  drupal: Drupal;
-  modules?: string[];
-  enableTestExtensions?: boolean;
-}) {
+// The first requests after installing modules run with cold caches, so they can
+// take longer than the action and navigation timeouts in playwright.config.ts,
+// which are kept short so tests fail fast.
+const SETUP_TIMEOUT = 60_000;
+
+/**
+ * Configures a site for testing Canvas and creates the editor user.
+ *
+ * Canvas must already be installed: the editor role uses its permissions.
+ *
+ * Sets the page's action and navigation timeouts to SETUP_TIMEOUT and does not
+ * restore them: pass a `drupal` object whose page is closed after setup.
+ */
+export async function setupSite({ drupal }: { drupal: Drupal }) {
   const page = drupal.page;
+  page.setDefaultTimeout(SETUP_TIMEOUT);
+  page.setDefaultNavigationTimeout(SETUP_TIMEOUT);
 
   try {
     await excludeConfigFromSchemaChecking(drupal.drupalSite.sitePath);
     await drupal.setTestCookie();
     await drupal.loginAsAdmin();
     await drupal.setPreprocessing({ css: true, javascript: true });
-    if (enableTestExtensions) {
-      await drupal.enableTestExtensions();
-    }
-    await drupal.installModules(['canvas', ...modules]);
     await drupal.createRole({ name: 'editor' });
     await drupal.addPermissions({
       role: 'editor',

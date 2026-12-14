@@ -7,7 +7,7 @@ the last user message, slugified: "What is a CMS?" is answered from
 
 ## Fixtures for a turn that hops
 
-The dev chat (`canvas_dev_ai`) runs one turn as several requests: the agent
+The client-side orchestrated chat runs one turn as several requests: the agent
 pauses after each tool decision and the browser re-POSTs under the same
 `request_id` until a response reports `should_continue: false`. Because every
 hop sends the same messages, the slug alone cannot vary the answer.
@@ -26,7 +26,7 @@ the `message` the chat renders as the answer. A turn whose final hop is missing
 never terminates: the loop falls back to `<slug>.json` and keeps hopping.
 
 @see \Drupal\canvas_ai_test\EventSubscriber\CanvasAiRequestInterceptor
-@see tests/src/Playwright/tests/isolatedPerTest/aiDev.spec.ts
+@see tests/src/Playwright/tests/isolatedPerTest/ai.spec.ts
 
 ## Components
 

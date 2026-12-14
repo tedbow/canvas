@@ -11,7 +11,6 @@ use Drupal\Core\KeyValueStore\KeyValueStoreExpirableInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\simple_oauth\Entities\ScopeEntity;
 use Drupal\user\UserInterface;
-use Drupal\user\UserStorageInterface;
 use Lcobucci\JWT\Encoding\JoseEncoder;
 use Lcobucci\JWT\Signer\Key\InMemory;
 use Lcobucci\JWT\Signer\Rsa\Sha256;
@@ -162,7 +161,6 @@ class PreviewAssertionGrant extends AbstractGrant {
     private readonly KeyValueStoreExpirableInterface $sessionChallenges,
     private readonly KeyValueStoreExpirableInterface $previewWorkspaces,
     private readonly LockBackendInterface $lock,
-    private readonly UserStorageInterface $userStorage,
     private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly string $publicKeyPath,
     private readonly string $audience,
@@ -210,7 +208,7 @@ class PreviewAssertionGrant extends AbstractGrant {
     try {
       $this->consumeAssertion($assertion);
 
-      $user = $this->userStorage->load((int) $assertion->claims()->get(RegisteredClaims::SUBJECT));
+      $user = $this->entityTypeManager->getStorage('user')->load((int) $assertion->claims()->get(RegisteredClaims::SUBJECT));
       if (!$user instanceof UserInterface || $user->isBlocked()) {
         throw OAuthServerException::invalidGrant('The asserted user is unknown or inactive.');
       }

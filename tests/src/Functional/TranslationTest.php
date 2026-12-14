@@ -33,7 +33,6 @@ use Drupal\node\NodeInterface;
 use Drupal\Tests\ApiRequestTrait;
 use Drupal\Tests\canvas\Traits\ConstraintViolationsTestTrait;
 use Drupal\Tests\content_translation\Traits\ContentTranslationTestTrait;
-use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -453,6 +452,73 @@ class TranslationTest extends FunctionalTestBase {
   }
 
   /**
+   * Tests the content language settings form offers no choice for slot fields.
+   *
+   * @see \Drupal\canvas\Hook\ModuleHooks::formLanguageContentSettingsFormAlter()
+   * @see \Drupal\canvas\Hook\ContentTranslationHooks::fieldConfigPresave()
+   */
+  public function testSlotFieldContentLanguageSettingsFormSubmitKeepsSymmetricalTranslationSync(): void {
+    $this->createComponentTreeField('node', 'article', 'canvas_slot_sidebar');
+    $page = $this->getSession()->getPage();
+    $assert_session = $this->assertSession();
+    $read_slot_field_config = function (string $key): mixed {
+      $config_factory = $this->container->get(ConfigFactoryInterface::class);
+      $config_factory->reset('field.field.node.article.canvas_slot_sidebar');
+      return $config_factory->get('field.field.node.article.canvas_slot_sidebar')->get($key);
+    };
+
+    $this->drupalGet('admin/config/regional/content-language');
+    // A component_tree field that is not a slot field has the checkboxes.
+    $assert_session->fieldExists('settings[node][article][columns][field_canvas_test][tree]');
+    // A slot field can be made (un)translatable, but has no checkboxes.
+    $assert_session->checkboxChecked('settings[node][article][fields][canvas_slot_sidebar]');
+    $assert_session->fieldNotExists('settings[node][article][columns][canvas_slot_sidebar][tree]');
+    $assert_session->fieldNotExists('settings[node][article][columns][canvas_slot_sidebar][inputs]');
+
+    // Make the slot field untranslatable, then translatable again: the form
+    // saves the field each time.
+    $page->uncheckField('settings[node][article][fields][canvas_slot_sidebar]');
+    $page->pressButton('Save configuration');
+    $assert_session->pageTextContains('Settings successfully updated.');
+    self::assertFalse($read_slot_field_config('translatable'));
+    self::assertSame(['inputs' => 'inputs', 'tree' => '0'], $read_slot_field_config('third_party_settings.content_translation.translation_sync'));
+
+    $page->checkField('settings[node][article][fields][canvas_slot_sidebar]');
+    $page->pressButton('Save configuration');
+    $assert_session->pageTextContains('Settings successfully updated.');
+    self::assertTrue($read_slot_field_config('translatable'));
+    self::assertSame(['inputs' => 'inputs', 'tree' => '0'], $read_slot_field_config('third_party_settings.content_translation.translation_sync'));
+  }
+
+  /**
+   * Tests Field UI's field edit form offers no choice for slot fields.
+   *
+   * @see \Drupal\canvas\Hook\FieldUiHooks::formFieldConfigEditFormAlter()
+   * @see \Drupal\canvas\Hook\ContentTranslationHooks::fieldConfigPresave()
+   */
+  public function testSlotFieldFieldConfigEditFormOffersNoTranslationSyncChoice(): void {
+    // @todo Remove this in https://git.drupalcode.org/project/canvas/-/work_items/3592490 once https://www.drupal.org/project/drupal/issues/3643924 is fixed.
+    if (\PHP_VERSION_ID >= 80500) {
+      $this->markTestSkipped('On PHP 8.5, the settings form of a field type without a default widget triggers a deprecation in core.');
+    }
+    $this->container->get(ModuleInstallerInterface::class)->install(['field_ui']);
+    $this->createComponentTreeField('node', 'article', 'canvas_slot_sidebar');
+    $this->createComponentTreeField('node', 'article', 'field_other_tree');
+    $assert_session = $this->assertSession();
+
+    // A translatable component_tree field that is not a slot field has the
+    // checkboxes.
+    $this->drupalGet('admin/structure/types/manage/article/fields/node.article.field_other_tree');
+    $assert_session->fieldExists('third_party_settings[content_translation][translation_sync][tree]');
+
+    // A slot field can be made (un)translatable, but has no checkboxes.
+    $this->drupalGet('admin/structure/types/manage/article/fields/node.article.canvas_slot_sidebar');
+    $assert_session->checkboxChecked('translatable');
+    $assert_session->fieldNotExists('third_party_settings[content_translation][translation_sync][tree]');
+    $assert_session->fieldNotExists('third_party_settings[content_translation][translation_sync][inputs]');
+  }
+
+  /**
    * Creates an article node with a translation.
    *
    * @return \Drupal\node\Entity\Node
@@ -469,7 +535,6 @@ class TranslationTest extends FunctionalTestBase {
     $translation = $node->addTranslation('fr');
     $this->assertInstanceOf(Node::class, $translation);
     $this->container->get(BundleTranslationSettingsInterface::class)->getTranslationMetadata($translation)->setSource($node->language()->getId());
-    // @phpstan-ignore-next-line
     $translation->title = 'The French title';
     $translation->save();
     $translation = $node->getTranslation('fr');
@@ -1184,7 +1249,6 @@ class TranslationTest extends FunctionalTestBase {
     $fr_delete_url = Url::fromUserInput("/fr/canvas/api/v0/content/canvas_page/{$page_id}/translations");
 
     $user = $this->drupalCreateUser([]);
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     $request_options['headers']['X-CSRF-Token'] = $this->drupalGet('session/token');
     // Attempting to delete non-default translation without the correct
@@ -1197,7 +1261,6 @@ class TranslationTest extends FunctionalTestBase {
     self::assertTrue($reloaded->hasTranslation('fr'));
 
     $user = $this->drupalCreateUser([Page::EDIT_PERMISSION]);
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     $request_options['headers']['X-CSRF-Token'] = $this->drupalGet('session/token');
 
@@ -1268,7 +1331,6 @@ class TranslationTest extends FunctionalTestBase {
     $fr_delete_url = Url::fromUserInput("/fr/canvas/api/v0/config/{$entity_type_id}/{$entity_id}/translations");
 
     $user = $this->drupalCreateUser([]);
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     $request_options['headers']['X-CSRF-Token'] = $this->drupalGet('session/token');
     // Attempting to delete non-default translation without the correct
@@ -1280,7 +1342,6 @@ class TranslationTest extends FunctionalTestBase {
     self::assertFalse($override->isNew());
 
     $user = $this->drupalCreateUser(['translate configuration']);
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     $request_options['headers']['X-CSRF-Token'] = $this->drupalGet('session/token');
 

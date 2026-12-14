@@ -189,7 +189,7 @@ final class JsComponent extends JsonSchemaPropsComponentSourceBase implements Ur
     try {
       $js_component = $this->getJavaScriptComponent();
       return new TranslatableMarkup('Code component: %name', [
-        '%name' => $js_component->label(),
+        '%name' => (string) $js_component->label(),
       ]);
     }
     catch (\Exception) {
@@ -619,10 +619,8 @@ final class JsComponent extends JsonSchemaPropsComponentSourceBase implements Ur
     $component_url = $component->getComponentUrl($this->fileUrlGenerator, $isPreview);
 
     $build = [];
-    $base_path = \base_path();
     $build['#attached']['library'][] = $component->getAssetLibrary($isPreview);
 
-    $canvas_path = $this->extensionPathResolver->getPath('module', 'canvas');
     // Build base import map.
     $import_maps = $this->globalImports->getImportMap();
     // For scoped dependencies we don't need cache-busting query strings, as
@@ -643,17 +641,13 @@ final class JsComponent extends JsonSchemaPropsComponentSourceBase implements Ur
     }
 
     $global_brand_kit = $this->getActiveGlobalBrandKit($isPreview);
-    // Resource hints.
-    $resource_hints = [
-      'preact/signals' => \sprintf('%s%s/packages/astro-hydration/dist/signals.module.js', $base_path, $canvas_path),
-      '@/lib/preload-helper' => \sprintf('%s%s/packages/astro-hydration/dist/preload-helper.js', $base_path, $canvas_path),
-    ];
-    foreach ($resource_hints as $url) {
+    // Resource hints use the same generated URLs as the module graph.
+    foreach ($this->globalImports->getPreloadUrls() as $url) {
       $build['#attached']['html_head_link'][] = [
         [
           'rel' => 'modulepreload',
           'fetchpriority' => 'high',
-          'href' => $url . '?' . $this->globalImports->getQueryString(),
+          'href' => $url,
         ],
       ];
     }
@@ -728,9 +722,10 @@ final class JsComponent extends JsonSchemaPropsComponentSourceBase implements Ur
     // the URL negotiation config. Rebuild it when either changes.
     if (\in_array('canvas/canvasData.v0.mainEntity', $component->getAssetLibraryDependencies(), TRUE)) {
       $bubbleable_metadata->addCacheTags(['config:configurable_language_list', 'config:language.negotiation']);
-      // The data also embeds per-translation view access results. Their
-      // cacheability (e.g. the `user.permissions` cache context) must be
-      // bubbled here: the data itself is attached in hook_js_settings_alter(),
+      // The data also embeds each language's name and per-translation view
+      // access results. Their cacheability (per-language config cache tags,
+      // and e.g. the `user.permissions` cache context) must be bubbled here:
+      // the data itself is attached in hook_js_settings_alter(),
       // which runs during asset rendering, outside the render pipeline. The
       // returned data is discarded; it is recomputed there.
       // @see \Drupal\canvas\Hook\ComponentSourceHooks::jsSettingsAlter()

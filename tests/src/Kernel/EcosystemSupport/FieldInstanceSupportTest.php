@@ -19,6 +19,7 @@ use Drupal\Core\Theme\ComponentPluginManager;
 use Drupal\Core\TypedData\DataReferenceTargetDefinition;
 use Drupal\field\Entity\FieldConfig;
 use Drupal\field\Entity\FieldStorageConfig;
+use Drupal\Tests\canvas\Traits\TextWithSummaryModuleTrait;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
@@ -54,6 +55,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 #[Group('canvas_shape_matching')]
 final class FieldInstanceSupportTest extends EcosystemSupportTestBase {
 
+  use TextWithSummaryModuleTrait;
+
   /**
    * Current % of CLAIMED supported field types whose instances can be matched.
    *
@@ -83,11 +86,6 @@ final class FieldInstanceSupportTest extends EcosystemSupportTestBase {
    * (For example: the `password` field type never makes sense to match.)
    */
   public const float MATCHING_ALL_FIELD_TYPE_PROPERTIES = 82 / 106;
-
-  /**
-   * Drupal 11.3 doesn't have `resolvable_uri` on the `link` field type.
-   */
-  public const float MATCHING_ALL_FIELD_TYPE_PROPERTIES_11_3 = 82 / 104;
 
   /**
    * Supported field types (keys), with explicitly unsupported props (values).
@@ -183,18 +181,6 @@ final class FieldInstanceSupportTest extends EcosystemSupportTestBase {
   /**
    * {@inheritdoc}
    */
-  protected static $configSchemaCheckerExclusions = [
-    // @todo Core bug: this is missing config schema: `type: field.storage_settings.uri` does not exist! This is being fixed in https://www.drupal.org/project/drupal/issues/3324140.
-    'field.storage.entity_test.test_required__file_uri',
-    'field.storage.entity_test.test_optional__file_uri',
-    // @todo Core bug: this is missing config schema: `type: field.storage_settings.uuid` does not exist! This is being fixed in https://www.drupal.org/project/drupal/issues/3324140.
-    'field.storage.entity_test.test_required__uuid',
-    'field.storage.entity_test.test_optional__uuid',
-  ];
-
-  /**
-   * {@inheritdoc}
-   */
   protected static $modules = [
     // The module providing the sample SDC to test all JSON schema types.
     'sdc_test_all_props',
@@ -218,11 +204,30 @@ final class FieldInstanceSupportTest extends EcosystemSupportTestBase {
     'media',
   ];
 
+  /**
+   * {@inheritdoc}
+   */
+  protected function setUp(): void {
+    // Set here, not as a property, so this works on Drupal 11 and 12. Drupal 12
+    // gives the parent property a type, and Drupal 11 doesn't.
+    static::$configSchemaCheckerExclusions = [
+      // @todo Core bug: this is missing config schema: `type: field.storage_settings.uri` does not exist! This is being fixed in https://www.drupal.org/project/drupal/issues/3324140.
+      'field.storage.entity_test.test_required__file_uri',
+      'field.storage.entity_test.test_optional__file_uri',
+      // @todo Core bug: this is missing config schema: `type: field.storage_settings.uuid` does not exist! This is being fixed in https://www.drupal.org/project/drupal/issues/3324140.
+      'field.storage.entity_test.test_required__uuid',
+      'field.storage.entity_test.test_optional__uuid',
+    ];
+    parent::setUp();
+  }
+
   public function test(): void {
     // Assert that every module which provides >=1 field type is installed,
     // except Layout Builder. At a later time, a Layout Builder-to-Experience
     // Builder upgrade path will be provided.
     $this->assertSame(['layout_builder'], self::getUninstalledStableModulesWithPlugin('Plugin/Field/FieldType'));
+    // @todo Stop installing the text_with_summary module once Canvas requires Drupal 12.
+    $this->enableModules(self::textWithSummaryModules());
 
     // Create a required and optional configurable field of EVERY field type on
     // the `entity_test` entity type.
@@ -377,9 +382,7 @@ final class FieldInstanceSupportTest extends EcosystemSupportTestBase {
       \sprintf('Not yet supported: a JSON schema (prop shape) for the following field properties: %s', implode(', ', $missing_field_props))
     );
     self::assertSame(
-      version_compare(\Drupal::VERSION, '11.4', '>=')
-        ? self::MATCHING_ALL_FIELD_TYPE_PROPERTIES
-        : self::MATCHING_ALL_FIELD_TYPE_PROPERTIES_11_3,
+      self::MATCHING_ALL_FIELD_TYPE_PROPERTIES,
       (float) count($expected_field_props) / (count($expected_supported_field_props) + count($expected_unsupported_field_props)),
     );
     // @phpcs:ignore Drupal.Semantics.FunctionTriggerError.TriggerErrorTextLayoutRelaxed

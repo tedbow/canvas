@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\Tests\canvas_ai\Kernel;
 
 use Drupal\canvas\Entity\Page;
+use Drupal\Component\Serialization\Yaml;
 use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
@@ -12,7 +13,6 @@ use Drupal\Tests\canvas\Traits\GenerateComponentConfigTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
-use Symfony\Component\Yaml\Yaml;
 
 /**
  * Tests that hook_component_access filters the AI component catalog.
@@ -28,17 +28,6 @@ final class ComponentCatalogRestrictionTest extends CanvasKernelTestBase {
 
   /**
    * {@inheritdoc}
-   *
-   * These configs are provided by the ai_agents_test module
-   * and are excluded because they fail config schema validation.
-   */
-  protected static $configSchemaCheckerExclusions = [
-    'views.view.ai_agents_test_group_result',
-    'views.view.ai_agents_test_result',
-  ];
-
-  /**
-   * {@inheritdoc}
    */
   protected static $modules = [
     'ai',
@@ -50,6 +39,14 @@ final class ComponentCatalogRestrictionTest extends CanvasKernelTestBase {
    * {@inheritdoc}
    */
   protected function setUp(): void {
+    // Set here, not as a property, so this works on Drupal 11 and 12. Drupal 12
+    // gives the parent property a type, and Drupal 11 doesn't.
+    // The ai_agents_test module provides these views, and they fail config
+    // schema validation.
+    static::$configSchemaCheckerExclusions = [
+      'views.view.ai_agents_test_group_result',
+      'views.view.ai_agents_test_result',
+    ];
     parent::setUp();
     $this->installEntitySchema('user');
     $this->installEntitySchema('path_alias');
@@ -57,7 +54,6 @@ final class ComponentCatalogRestrictionTest extends CanvasKernelTestBase {
     $this->generateComponentConfig();
 
     $user = $this->createUser([Page::CREATE_PERMISSION]);
-    \assert($user !== FALSE);
     $this->container->get(AccountProxyInterface::class)->setAccount($user);
   }
 
@@ -116,7 +112,7 @@ final class ComponentCatalogRestrictionTest extends CanvasKernelTestBase {
     $yaml = $this->container->get('canvas_ai.page_builder_helper')
       ->getComponentContextForAi();
     /** @var array<string, mixed> $context */
-    $context = Yaml::parse($yaml) ?? [];
+    $context = Yaml::decode($yaml) ?? [];
     return \array_keys($context);
   }
 

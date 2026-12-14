@@ -7,6 +7,7 @@ namespace Drupal\Tests\canvas_headless\Kernel;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\Controller\ErrorCodesEnum;
 use Drupal\canvas\Entity\PageVariant;
+use Drupal\canvas\Entity\Pattern;
 use Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber;
 use Drupal\canvas\Exception\Workspace\WorkspaceConflictException;
 use Drupal\canvas_headless\PreviewAssertionFactory;
@@ -124,7 +125,6 @@ class AssertionControllerTest extends KernelTestBase {
       'access content',
       PageVariant::ADMIN_PERMISSION,
     ]);
-    \assert($editor instanceof UserInterface);
     $this->editor = $editor;
   }
 
@@ -141,7 +141,6 @@ class AssertionControllerTest extends KernelTestBase {
    */
   public function testMintIsDeniedWithoutPermission(): void {
     $no_permission_user = $this->createUser(['access content']);
-    \assert($no_permission_user instanceof UserInterface);
     $this->setCurrentUser($no_permission_user);
     $this->expectException(AccessDeniedHttpException::class);
     $this->request(self::mintRequest(['path' => '/some-path']));
@@ -255,6 +254,28 @@ class AssertionControllerTest extends KernelTestBase {
   }
 
   /**
+   * Tests minting for a pattern without a canonical URL.
+   */
+  public function testMintForPattern(): void {
+    Pattern::create([
+      'id' => 'cards',
+      'label' => 'Cards',
+      'component_tree' => [],
+    ])->save();
+
+    $this->setCurrentUser($this->editor);
+    $response = $this->request(self::mintRequest([
+      'entity_type' => Pattern::ENTITY_TYPE_ID,
+      'entity' => 'cards',
+    ]));
+
+    self::assertSame(200, $response->getStatusCode());
+    $claims = self::decodeAssertion($response->getContent());
+    self::assertSame('/?_canvas_pattern=cards', $claims->claims()->get('path'));
+    self::assertFalse($claims->claims()->has('previewContext'));
+  }
+
+  /**
    * Tests signed rendering context for activation, renewal, and recovery.
    */
   public function testMintPreviewLanguage(): void {
@@ -302,7 +323,6 @@ class AssertionControllerTest extends KernelTestBase {
     // An unpublished node owned by someone else: the editor holds neither
     // "view any unpublished content" nor ownership, so view access fails.
     $other_user = $this->createUser();
-    \assert($other_user instanceof UserInterface);
     $node = Node::create([
       'type' => 'article',
       'title' => 'Unpublished article',

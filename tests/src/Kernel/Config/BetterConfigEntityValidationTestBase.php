@@ -7,13 +7,17 @@ namespace Drupal\Tests\canvas\Kernel\Config;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\Component\Render\FormattableMarkup;
 use Drupal\Component\Utility\NestedArray;
+use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\Entity\ConfigEntityTypeInterface;
+use Drupal\Core\Config\FileStorage;
 use Drupal\Core\Config\Schema\SchemaCheckTrait;
 use Drupal\Core\Config\Schema\SchemaIncompleteException;
 use Drupal\Core\Entity\EntityWithPluginCollectionInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\KernelTests\Core\Config\ConfigEntityValidationTestBase;
 use Drupal\Tests\canvas\Traits\WorkspacesSchemaTestTrait;
 use Drupal\workspaces\Entity\Workspace;
+use PHPUnit\Framework\ExpectationFailedException;
 
 abstract class BetterConfigEntityValidationTestBase extends ConfigEntityValidationTestBase {
 
@@ -33,6 +37,28 @@ abstract class BetterConfigEntityValidationTestBase extends ConfigEntityValidati
    */
   protected function setUp(): void {
     parent::setUp();
+
+    // Since Drupal 11.5.0 and 12.0.0, the parent class installs the Language
+    // module, but not its configuration. Without `language.types`, installing
+    // any other module throws a `TypeError` in
+    // LanguageHooks::modulesInstalled(). This installs only `language.types`,
+    // not all of the Language module's configuration: that would add
+    // languages, and would have to come after System's configuration, as in
+    // core's own tests.
+    // @todo Remove this ::setUp() override, and the 3 imports it needs, when https://www.drupal.org/i/3646854 is fixed in every core version that Canvas supports: core's `ConfigEntityValidationTestBase` then installs `language.types` itself.
+    // @see https://www.drupal.org/i/3631699
+    // @see https://www.drupal.org/i/3557273
+    // @see \Drupal\KernelTests\Core\Config\ConfigEntityValidationTestBase
+    // @see \Drupal\language\Hook\LanguageHooks::modulesInstalled()
+    if ($this->container->get(ModuleHandlerInterface::class)->moduleExists('language')) {
+      $language_types = (new FileStorage($this->root . '/core/modules/language/config/install'))->read('language.types');
+      \assert(\is_array($language_types));
+      $this->container->get(ConfigFactoryInterface::class)
+        ->getEditable('language.types')
+        ->setData($language_types)
+        ->save();
+    }
+
     // Every config entity save resolves the active workspace for the
     // auto-save key prefix, so the Workspaces schemas and Main workspace must
     // exist.
@@ -44,6 +70,27 @@ abstract class BetterConfigEntityValidationTestBase extends ConfigEntityValidati
       'uid' => 1,
       'provider' => 'default',
     ])->save();
+  }
+
+  /**
+   * Asserts the validation errors of one case of a test that loops over cases.
+   *
+   * Some tests loop over their cases instead of using a data provider: each
+   * Kernel test runs in its own process and pays ~5s for its setUp(), while
+   * validating one case takes milliseconds.
+   *
+   * @param string|int $case
+   *   The case's key, shown in the failure message.
+   * @param array<string, string|string[]> $expected_messages
+   *   The expected validation errors.
+   */
+  protected function assertCaseValidationErrors(string|int $case, array $expected_messages): void {
+    try {
+      $this->assertValidationErrors($expected_messages);
+    }
+    catch (ExpectationFailedException $e) {
+      throw new ExpectationFailedException(\sprintf('Case "%s": %s', $case, $e->getMessage()), $e->getComparisonFailure(), $e);
+    }
   }
 
   /**

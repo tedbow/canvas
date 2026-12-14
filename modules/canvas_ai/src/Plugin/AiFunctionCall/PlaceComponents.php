@@ -25,11 +25,11 @@ use Symfony\Component\Yaml\Yaml;
  *
  * The drupal_canvas_page_agent lists this tool, restricted to one call
  * per model response. It will eventually replace
- * \Drupal\canvas_ai\Plugin\AiFunctionCall\SetAIGeneratedComponentStructure.
+ * \Drupal\canvas_ai_legacy\Plugin\AiFunctionCall\SetAIGeneratedComponentStructure.
  *
  * @see \Drupal\canvas_ai\Controller\CanvasBuilder::render()
  * @see \Drupal\canvas_ai\Plugin\AiFunctionCall\GetCurrentLayout
- * @see \Drupal\canvas_ai\Plugin\AiFunctionCall\SetAIGeneratedComponentStructure
+ * @see \Drupal\canvas_ai_legacy\Plugin\AiFunctionCall\SetAIGeneratedComponentStructure
  */
 #[FunctionCall(
   id: 'canvas_ai:place_components',
@@ -57,7 +57,7 @@ final class PlaceComponents extends FunctionCallBase implements ExecutableFuncti
    * A conversation's next turn keeps only this line of the result: the UUIDs
    * and layout that follow it are scoped to the turn the tool ran in.
    *
-   * @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::trimKeptToolResults()
+   * @see \Drupal\canvas_ai\Controller\CanvasBuilder::trimKeptToolResults()
    */
   public const SUCCESS_MESSAGE = 'Components placed successfully.';
 
@@ -141,6 +141,9 @@ final class PlaceComponents extends FunctionCallBase implements ExecutableFuncti
         }
         else {
           try {
+            // Not core's Yaml::decode(): its flags also parse PHP constants and
+            // custom tags, which YAML from the model must not use.
+            // @phpstan-ignore drupal.symfonyYamlParse
             $operation['components'] = Yaml::parse($components_yaml);
             // A block that did not parse is reported below; its shape is only
             // checked once it has, and the components in it only once it is a

@@ -31,19 +31,12 @@ final class ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest 
    * {@inheritdoc}
    */
   protected function setDatabaseDumpFiles(): void {
-    $this->databaseDumpFiles[] = \dirname(__DIR__, 3) . '/fixtures/update/drupal-11.2.2-with-canvas-1.0.0-alpha1.bare.php.gz';
+    $this->databaseDumpFiles[] = \dirname(__DIR__, 3) . '/fixtures/update/drupal-11.3.0-with-canvas-1.0.0-alpha1.bare.php.gz';
     $this->databaseDumpFiles[] = \dirname(__DIR__, 3) . '/fixtures/update/dynamic_prop_sources/content-template-with-dynamic-prop-source.php';
   }
 
   public function test(): void {
-    // expectUserDeprecationMessage() needs Drupal 11.4, and Drupal 12 removed
-    // expectDeprecation().
-    if (version_compare(\Drupal::VERSION, '11.4', '>=')) {
-      $this->expectUserDeprecationMessage(self::EXPECT_DEPRECATION_3566701);
-    }
-    else {
-      $this->expectDeprecation(self::EXPECT_DEPRECATION_3566701);
-    }
+    $this->expectUserDeprecationMessage(self::EXPECT_DEPRECATION_3566701);
 
     $raw_inputs_for_first_component_instance = ContentTemplate::load('node.page.full')
       ?->getComponentTree()

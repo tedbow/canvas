@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\canvas\Controller;
 
+use Drupal\canvas\Asset\ViteAssetManifest;
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
 use Drupal\canvas\CanvasUriDefinitions;
@@ -43,6 +44,7 @@ use Drupal\Core\Template\Attribute;
 use Drupal\Core\Theme\ThemeInitializationInterface;
 use Drupal\Core\Theme\ThemeManagerInterface;
 use Drupal\Core\Url;
+use Drupal\language\ConfigurableLanguageManagerInterface;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -71,6 +73,8 @@ final class CanvasController {
     // NULL while a 1.x site has not yet run canvas_update_11201().
     #[Autowire(service: 'workspaces.manager')]
     private readonly ?WorkspaceManagerInterface $workspaceManager,
+    #[Autowire(service: 'canvas.vite_asset_manifest.ui')]
+    private readonly ViteAssetManifest $uiManifest,
   ) {}
 
   private const HTML = <<<HTML
@@ -120,6 +124,10 @@ HTML;
     // stored in the session: leaving the editor from Main lands in Live.
     // @see \Drupal\canvas\Workspace\CanvasMainWorkspaceNegotiator
     $canvas_module_path = $this->moduleHandler->getModule('canvas')->getPath();
+    $preview_path = $this->libraryDiscovery->getLibraryByName('canvas', 'canvas-ui')['codeEditorPreviewPath'] ?? NULL;
+    $preview_url = $preview_path === NULL
+      ? $this->uiManifest->getPublicUrl('lib/code-editor-preview.js')
+      : \base_path() . $canvas_module_path . '/' . $preview_path;
     $dev_mode = $this->moduleHandler->moduleExists('canvas_dev_mode');
     // @todo Remove the use of 'canvas_dev_cd' flag in https://git.drupalcode.org/project/canvas/-/work_items/3591732
     $dev_conflict_detection = $this->moduleHandler->moduleExists('canvas_dev_cd');
@@ -198,6 +206,17 @@ HTML;
     // the only languages with URL prefixes a user can preview content in.
     // @see \Drupal\language\ConfigurableLanguageManager::isMultilingual()
     $languages_data = [];
+    $languages_cache_tags = [];
+    // Languages are backed by `language.entity.*` config entities only when the
+    // Language module is installed (which is when the language manager is
+    // configurable); without it, there is nothing these cache tags could track.
+    $language_module_installed = $this->languageManager instanceof ConfigurableLanguageManagerInterface;
+    if ($language_module_installed) {
+      // The list tag covers adding, removing and reordering languages. Renaming
+      // one without saving the entity (config translation, config import)
+      // invalidates only that language's own config tag, added below.
+      $languages_cache_tags[] = 'config:configurable_language_list';
+    }
     foreach ($this->languageManager->getLanguages(LanguageInterface::STATE_CONFIGURABLE) as $language) {
       $languages_data[] = [
         'id' => $language->getId(),
@@ -205,14 +224,27 @@ HTML;
         'direction' => $language->getDirection(),
         'isDefault' => $language->isDefault(),
       ];
+      if ($language_module_installed) {
+        // Even then, getLanguages() yields runtime Language objects rather than
+        // ConfigurableLanguage entities, so the entity's own cache tag (what
+        // ConfigurableLanguage::getCacheTagsToInvalidate() returns) must be
+        // built by hand.
+        // @see \Drupal\language\ConfigurableLanguageManager::getLanguages()
+        $languages_cache_tags[] = 'config:language.entity.' . $language->getId();
+      }
     }
-    $languages_cacheability = (new CacheableMetadata())->setCacheTags(['config:configurable_language_list']);
+    $languages_cacheability = (new CacheableMetadata())->setCacheTags($languages_cache_tags);
 
     // The absolute base URL of this Drupal site, without a trailing slash. The
     // UI passes it to commands that need to reach the site from elsewhere,
     // such as the headless frontend scaffolding command.
     $site_url = rtrim(Url::fromRoute('<front>')->setAbsolute()->toString(), '/');
     $site_url_cacheability = (new CacheableMetadata())->setCacheContexts(['url.site']);
+
+    // The list of extensions is a plain array, which has no cacheability info.
+    // Adding it as a dependency used to make the response uncacheable, so keep
+    // that behavior explicit.
+    $extensions_cacheability = (new CacheableMetadata())->setCacheMaxAge(0);
 
     // Publishing needs publish access to the staging workspace; hide the
     // button without it. Every permission that grants it also passes the
@@ -226,7 +258,7 @@ HTML;
       : $staging_workspace->access('publish', $this->currentUser, TRUE);
 
     return (new HtmlResponse($this->buildHtml()))
-      ->addCacheableDependency($extensions)
+      ->addCacheableDependency($extensions_cacheability)
       ->addCacheableDependency($system_site_config)
       ->addCacheableDependency($all_content_entity_create_links)
       ->addCacheableDependency($languages_cacheability)
@@ -267,6 +299,7 @@ HTML;
             'personalizationExtensionAvailable' => $personalization_extension_available,
             'workflowsExtensionAvailable' => $workflows_extension_available,
             'canvasModulePath' => $canvas_module_path,
+            'codeEditorPreviewUrl' => $preview_url,
             'permissions' => [
               'pageVariants' => $this->currentUser->hasPermission(PageVariant::ADMIN_PERMISSION),
               'patterns' => $this->currentUser->hasPermission(Pattern::ADMIN_PERMISSION),

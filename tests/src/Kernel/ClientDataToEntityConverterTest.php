@@ -27,7 +27,6 @@ use Drupal\Core\Field\WidgetPluginManager;
 use Drupal\Core\Form\FormBuilderInterface;
 use Drupal\Core\Form\FormCacheInterface;
 use Drupal\Core\Form\FormStateInterface;
-use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Url;
 use Drupal\datetime\Plugin\Field\FieldType\DateTimeItem;
 use Drupal\datetime\Plugin\Field\FieldType\DateTimeItemInterface;
@@ -165,7 +164,6 @@ class ClientDataToEntityConverterTest extends KernelTestBase {
         'canvas',
       ],
     ]);
-    \assert($account instanceof AccountInterface);
     $this->setCurrentUser($account);
     $valid_client_json = $this->getValidClientJson(FALSE);
     // The client may not filter out form inputs that are not entity fields.
@@ -762,7 +760,7 @@ class TestWidgetManager extends WidgetPluginManager {
 
 class TestStringTextfieldWidget extends StringTextfieldWidget {
 
-  public function massageFormValues(array $values, array $form, FormStateInterface $form_state) {
+  public function massageFormValues(array $values, array $form, FormStateInterface $form_state): array {
     $values = parent::massageFormValues($values, $form, $form_state);
     if ($values[0]['value'] === 'Hey widget, modify me!') {
       $values[0]['value'] = 'Modified!';

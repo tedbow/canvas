@@ -23,3 +23,9 @@ parameters:
 			identifier: arguments.count
 			count: 1
 			path: src/Block/BlockManagerDecorator.php
+
+		-
+			message: '#^Access to an undefined property Drupal\\canvas\\PropShape\\PersistentPropShapeRepository\:\:\$loadedData\.$#'
+			identifier: property.notFound
+			count: 1
+			path: src/PropShape/PersistentPropShapeRepository.php

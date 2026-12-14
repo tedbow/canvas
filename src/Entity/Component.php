@@ -28,6 +28,7 @@ use Drupal\Core\Entity\Routing\AdminHtmlRouteProvider;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Extension\ThemeHandlerInterface;
 use Drupal\Core\Form\EnforcedResponseException;
+use Drupal\Core\Form\Exception\BrokenPostRequestException;
 use Drupal\Core\Form\FormAjaxException;
 use Drupal\Core\Render\Markup;
 use Drupal\Core\Render\RendererInterface;
@@ -365,7 +366,7 @@ final class Component extends VersionedConfigEntityBase implements ComponentInte
     // them through.
     // @see \Drupal\canvas\Element\RenderSafeComponentContainer::renderComponent()
     // @todo Remove this catch when https://www.drupal.org/i/2367555 is fixed.
-    catch (EnforcedResponseException | FormAjaxException $e) {
+    catch (EnforcedResponseException | FormAjaxException | BrokenPostRequestException $e) {
       throw $e;
     }
     catch (\Throwable $e) {
@@ -664,8 +665,20 @@ final class Component extends VersionedConfigEntityBase implements ComponentInte
   public function postSave(EntityStorageInterface $storage, $update = TRUE): void {
     parent::postSave($storage, $update);
 
+    $is_syncing = \Drupal::isConfigSyncing();
+    // Recipes inconsistently claim to be syncing: they do when installing
+    // modules, but not when installing configuration. Treat the latter as
+    // syncing too, so recipe-provided Components do not auto-create Folders.
+    // RecipeRunner::isApplying() is too broad for this: it is also TRUE while a
+    // recipe's content is imported, when Components that the recipe does not
+    // provide are generated. Those must be placed in their default Folder.
+    // @see \Drupal\canvas\EventSubscriber\RecipeSubscriber::ensureComponentsExist()
+    if (\in_array('installRecipeConfig', array_column(debug_backtrace(), 'function'), TRUE)) {
+      $is_syncing = TRUE;
+    }
+
     // For new Components, auto-create Folders based on their category.
-    if (!$update) {
+    if (!$update && !$is_syncing) {
       $category = $this->getComponentSource()->determineDefaultFolder();
 
       $folder = Folder::loadByNameAndConfigEntityTypeId((string) $category, self::ENTITY_TYPE_ID);

@@ -4,6 +4,13 @@ import { isolatedPerTest as test } from '../../fixtures/test.js';
 
 import type { Locator, Page } from '@playwright/test';
 
+// Worker-scoped options cannot be set per describe block. Conflict detection is
+// installed for the whole file and uninstalled where it must be disabled.
+test.use({
+  modules: ['canvas_dev_cd'],
+  enableTestExtensions: true,
+});
+
 type PendingResponse = {
   data?: Record<
     string,
@@ -273,8 +280,10 @@ test.describe('Review selected changes', () => {
 });
 
 test.describe('Review selected changes disabled', () => {
-  test.use({
-    enableTestExtensions: true,
+  test.beforeEach(async ({ drupal }) => {
+    await drupal.loginAsAdmin();
+    await drupal.uninstallModules(['canvas_dev_cd']);
+    await drupal.logout();
   });
 
   test('hides side-by-side review actions and redirects direct review visits when conflict detection is disabled', async ({

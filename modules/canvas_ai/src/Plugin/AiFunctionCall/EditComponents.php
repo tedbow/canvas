@@ -58,7 +58,7 @@ final class EditComponents extends FunctionCallBase implements ExecutableFunctio
    * of the applied updates that follows it is scoped to the turn the tool
    * ran in.
    *
-   * @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::trimKeptToolResults()
+   * @see \Drupal\canvas_ai\Controller\CanvasBuilder::trimKeptToolResults()
    */
   public const SUCCESS_MESSAGE = 'The updates were applied successfully.';
 
@@ -145,6 +145,9 @@ final class EditComponents extends FunctionCallBase implements ExecutableFunctio
         }
         else {
           try {
+            // Not core's Yaml::decode(): its flags also parse PHP constants and
+            // custom tags, which YAML from the model must not use.
+            // @phpstan-ignore drupal.symfonyYamlParse
             $props = Yaml::parse($props_yaml);
             // A block that did not parse is reported below; its shape is only
             // checked once it has.

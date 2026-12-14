@@ -8,7 +8,6 @@ use Drupal\canvas\ComponentDoesNotMeetRequirementsException;
 use Drupal\canvas\ComponentSource\ComponentSourceInterface;
 use Drupal\canvas\ComponentSource\ComponentSourceManager;
 use Drupal\canvas\Entity\Component;
-use Drupal\canvas\Entity\ComponentInterface;
 use Drupal\canvas\Entity\Folder;
 use Drupal\canvas\Entity\JavaScriptComponent;
 use Drupal\canvas\Entity\VersionedConfigEntityBase;
@@ -29,6 +28,7 @@ use Drupal\Tests\canvas\Traits\BetterConfigDependencyManagerTrait;
 use Drupal\Tests\canvas\Traits\ConstraintViolationsTestTrait;
 use Drupal\Tests\canvas\Traits\ContribStrictConfigSchemaTestTrait;
 use Drupal\Tests\canvas\Traits\GenerateComponentConfigTrait;
+use Drupal\Tests\canvas\Traits\SchemaErrorsMessageTrait;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -46,6 +46,7 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
   use ConstraintViolationsTestTrait;
   use ContribStrictConfigSchemaTestTrait;
   use GenerateComponentConfigTrait;
+  use SchemaErrorsMessageTrait;
   use CiModulePathTrait;
 
   /**
@@ -53,7 +54,6 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
    */
   protected static $modules = [
     'canvas',
-    'sdc',
     'canvas_test_sdc',
     // Provides the `heading` SDC with a `number` + `enum` (→ `list_float`) prop.
     // @see ::testActiveVersionHashIsStableForListFloatProp()
@@ -84,19 +84,17 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
   /**
    * {@inheritdoc}
    */
-  protected static $configSchemaCheckerExclusions = [
-    // We need to create a JavaScriptComponent with invalid source-defined slot
-    // name in order to test that even Component config entity's fallback slot
-    // definitions are validated.
-    // @see ::testSlotNameValidation()
-    'canvas.' . JavaScriptComponent::ENTITY_TYPE_ID . '.invalid_slot',
-    'canvas.' . Component::ENTITY_TYPE_ID . '.' . JsComponent::SOURCE_PLUGIN_ID . '.invalid_slot',
-  ];
-
-  /**
-   * {@inheritdoc}
-   */
   protected function setUp(): void {
+    // Set here, not as a property, so this works on Drupal 11 and 12. Drupal 12
+    // gives the parent property a type, and Drupal 11 doesn't.
+    static::$configSchemaCheckerExclusions = [
+      // We need to create a JavaScriptComponent with invalid source-defined
+      // slot name in order to test that even Component config entity's
+      // fallback slot definitions are validated.
+      // @see ::testSlotNameValidation()
+      'canvas.' . JavaScriptComponent::ENTITY_TYPE_ID . '.invalid_slot',
+      'canvas.' . Component::ENTITY_TYPE_ID . '.' . JsComponent::SOURCE_PLUGIN_ID . '.invalid_slot',
+    ];
     parent::setUp();
     $this->installConfig('canvas');
 
@@ -256,14 +254,13 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
     catch (SchemaIncompleteException $e) {
       // We can't use ::assertValidationErrors here because we need to make use
       // of ::save to set fallback metadata.
-      self::assertEquals('Schema errors for canvas.component.sdc.canvas_test_sdc.my-cta with the following errors: 0 [active_version] The version abcdef12343fa3dc does not match the hash of the settings for this version, expected c81cc60fb82d7011., 1 [versioned_properties.active.settings.prop_field_definitions] Configuration present for a non-existent SDC prop: &lt;em class=&quot;placeholder&quot;&gt;image&lt;/em&gt;.', $e->getMessage());
+      self::assertEquals(self::getExpectedSchemaErrorsMessage('Schema errors for canvas.component.sdc.canvas_test_sdc.my-cta with the following errors: 0 [active_version] The version abcdef12343fa3dc does not match the hash of the settings for this version, expected c81cc60fb82d7011., 1 [versioned_properties.active.settings.prop_field_definitions] Configuration present for a non-existent SDC prop: <em class="placeholder">image</em>.'), $e->getMessage());
     }
 
     // Too little.
     $target = $invalid_settings_due_to_missing_prop_field_definition['prop_field_definitions']['target'];
     unset($invalid_settings_due_to_missing_prop_field_definition['prop_field_definitions']['target']);
     try {
-      \assert($this->entity instanceof ComponentInterface);
       $this->entity->createVersion('abcdef12343fa3dc')
         ->setSettings($invalid_settings_due_to_missing_prop_field_definition)
         ->save();
@@ -271,11 +268,10 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
     catch (SchemaIncompleteException $e) {
       // We can't use ::assertValidationErrors here because we need to make use
       // of ::save to set fallback metadata.
-      self::assertEquals('Schema errors for canvas.component.sdc.canvas_test_sdc.my-cta with the following errors: 0 [active_version] The version abcdef12343fa3dc does not match the hash of the settings for this version, expected c6f70e26b5325b9c., 1 [versioned_properties.active.settings.prop_field_definitions] Configuration for the SDC prop &quot;&lt;em class=&quot;placeholder&quot;&gt;Target&lt;/em&gt;&quot; (&lt;em class=&quot;placeholder&quot;&gt;target&lt;/em&gt;) is missing.', $e->getMessage());
+      self::assertEquals(self::getExpectedSchemaErrorsMessage('Schema errors for canvas.component.sdc.canvas_test_sdc.my-cta with the following errors: 0 [active_version] The version abcdef12343fa3dc does not match the hash of the settings for this version, expected c6f70e26b5325b9c., 1 [versioned_properties.active.settings.prop_field_definitions] Configuration for the SDC prop "<em class="placeholder">Target</em>" (<em class="placeholder">target</em>) is missing.'), $e->getMessage());
     }
     // But an invalid version hash doesn't matter for old versions.
     $invalid_settings_due_to_missing_prop_field_definition['prop_field_definitions']['target'] = $target;
-    \assert($this->entity instanceof ComponentInterface);
     $this->entity->createVersion(
       'c3aed5021bdabae0'
     )->setSettings($invalid_settings_due_to_missing_prop_field_definition)->save();
@@ -683,29 +679,29 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
    * @legacy-covers \Drupal\canvas\Plugin\Validation\Constraint\ComponentStatusConstraintValidator
    */
   public function testStatusWithBlock(): void {
-    $this->enableModules(['node', 'block']);
+    $this->enableModules(['block', 'canvas_test_block']);
 
     // Manually create a Component config entity that this source's discovery
     // would not have created because it does not meet requirements. This is
     // considered valid as long as the Component is disabled (`status=FALSE`).
     $component = Component::create([
-      'id' => 'block.node_syndicate_block',
+      'id' => 'block.canvas_test_block_input_unvalidatable',
       'status' => FALSE,
       'label' => 'Test',
       'source' => BlockComponent::SOURCE_PLUGIN_ID,
-      'source_local_id' => 'node_syndicate_block',
+      'source_local_id' => 'canvas_test_block_input_unvalidatable',
       'active_version' => 'random',
       'versioned_properties' => [
         VersionedConfigEntityBase::ACTIVE_VERSION => [
           'settings' => [
             'default_settings' => [
-              'id' => 'node_syndicate_block',
-              'label' => 'Syndicate',
+              'id' => 'canvas_test_block_input_unvalidatable',
+              'label' => 'Test',
               // @todo Change this to FALSE once https://drupal.org/i/2544708
               //   is fixed.
               'label_display' => '0',
-              'provider' => 'node',
-              'block_count' => 10,
+              'provider' => 'canvas_test_block',
+              'name' => 'Canvas',
             ],
           ],
         ],
@@ -727,7 +723,7 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
     $this->entity = $component;
     $this->assertValidationErrors([
       'status' => [
-        'The component \'<em class="placeholder">block.node_syndicate_block</em>\' cannot be enabled because it does not meet the requirements of Drupal Canvas.',
+        'The component \'<em class="placeholder">block.canvas_test_block_input_unvalidatable</em>\' cannot be enabled because it does not meet the requirements of Drupal Canvas.',
         'Block plugin settings must opt into strict validation. Use the FullyValidatable constraint. See https://www.drupal.org/node/3404425',
       ],
     ]);
@@ -740,6 +736,7 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
    */
   #[TestWith(["valid", FALSE, "102d161a6069b0bf"])]
   #[TestWith(["rm -rf /", TRUE, "d4b25a8c7fa2617c"])]
+  #[TestWith(["not-valid", TRUE, "bcb253ea0cf426bb"])]
   public function testSlotNameValidation(string $slot_name, bool $is_invalid, string $expected_version): void {
     // For every "code component" (JavaScriptComponent) with `status: true`, a
     // corresponding Component config entity is auto-created. Use this to be
@@ -772,10 +769,18 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
       $expected_violations = [
         "slots.$slot_name" => \sprintf('<em class="placeholder">&quot;%s&quot;</em> is not a valid slot name.', \htmlentities($slot_name)),
       ];
-      // Violations could come from ValidSlotNameConstraint but also from json
-      // schema where slot properties must match the ^[a-zA-Z0-9_-]+$ pattern.
-      // @see core/assets/schemas/v1/metadata-full.schema.json
-      if (\preg_match('/^[a-zA-Z0-9_-]+$/', $slot_name) !== 1) {
+      // Violations could come from ValidSlotNameConstraint but also from core's
+      // component metadata schema, whose slot name pattern is stricter since
+      // Drupal 11.5.
+      // @see https://www.drupal.org/i/3465228
+      $metadata_schema = json_decode((string) file_get_contents($this->root . '/core/assets/schemas/v1/metadata.schema.json'), TRUE, flags: JSON_THROW_ON_ERROR);
+      $core_allows_slot_name = FALSE;
+      foreach (\array_keys($metadata_schema['$defs']['slotDefinition']['patternProperties']) as $slot_name_pattern) {
+        if (\preg_match('/' . $slot_name_pattern . '/', $slot_name) === 1) {
+          $core_allows_slot_name = TRUE;
+        }
+      }
+      if (!$core_allows_slot_name) {
         $expected_violations = [
           '' => \sprintf("In component canvas:invalid_slot:\n[slots] The property %s is not defined and the definition does not allow additional properties", $slot_name),
         ] + $expected_violations;
@@ -938,46 +943,59 @@ class ComponentValidationTest extends BetterConfigEntityValidationTestBase {
       // Assert the validation errors we forced:
       // 1. text is required, so default_value cannot be null.
       // 2. href is not required in the Component version, but it is on the actual SDC metadata.
-      self::assertEquals('Schema errors for canvas.component.sdc.canvas_test_sdc.my-cta with the following errors: 0 [versioned_properties.active.settings.prop_field_definitions.text.default_value] The required component prop &quot;&lt;em class=&quot;placeholder&quot;&gt;Title&lt;/em&gt;&quot; (&lt;em class=&quot;placeholder&quot;&gt;text&lt;/em&gt;) must not be null., 1 [versioned_properties.active.settings.prop_field_definitions.href.required] The requiredness of the prop &quot;&lt;em class=&quot;placeholder&quot;&gt;URL&lt;/em&gt;&quot; (&lt;em class=&quot;placeholder&quot;&gt;href&lt;/em&gt;) must match its implementation.', $e->getMessage());
+      self::assertEquals(self::getExpectedSchemaErrorsMessage('Schema errors for canvas.component.sdc.canvas_test_sdc.my-cta with the following errors: 0 [versioned_properties.active.settings.prop_field_definitions.text.default_value] The required component prop "<em class="placeholder">Title</em>" (<em class="placeholder">text</em>) must not be null., 1 [versioned_properties.active.settings.prop_field_definitions.href.required] The requiredness of the prop "<em class="placeholder">URL</em>" (<em class="placeholder">href</em>) must match its implementation.'), $e->getMessage());
     }
   }
 
   /**
    * Tests invalid prop field definition expression.
    *
+   * @see ::assertCaseValidationErrors()
    * @see `type:canvas.json_schema_props`
    * @legacy-covers \Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase
    */
-  #[TestWith(["ℹ︎non_existing_field_type␟value", NULL])]
-  #[TestWith(["ℹ︎string␟non_existing_field_property", NULL])]
-  #[TestWith(["nonsense", "<em class=\"placeholder\">nonsense</em> is not a valid prop expression."])]
-  #[TestWith(["oops_lost_the_prefix_field_type␟value", "<em class=\"placeholder\">oops_lost_the_prefix_field_type␟value</em> is not a valid prop expression."])]
-  #[TestWith(["ℹ︎string␞this_is_not_a_delta", "<em class=\"placeholder\">ℹ︎string␞this_is_not_a_delta</em> is not a valid prop expression."])]
-  #[TestWith(["ℹ︎␜entity:node␝title␞␟value", "The expression is valid, but not one of the allowed types: <em class=\"placeholder\">&quot;FieldTypePropExpression&quot;, &quot;FieldTypeObjectPropsExpression&quot;, &quot;ReferenceFieldTypePropExpression&quot;</em>."])]
-  public function testInvalidPropFieldDefinitionExpression(string $expression, ?string $expected_message): void {
-    $expected_validation_errors = \is_string($expected_message)
-      ? ['versioned_properties.active.settings.prop_field_definitions.text.expression' => $expected_message]
-      : [];
+  public function testInvalidPropFieldDefinitionExpression(): void {
+    $original_entity = clone $this->entity;
+    foreach (self::invalidPropFieldDefinitionExpressionCases() as $case => [$expression, $expected_message]) {
+      $this->entity = clone $original_entity;
+      $expected_validation_errors = \is_string($expected_message)
+        ? ['versioned_properties.active.settings.prop_field_definitions.text.expression' => $expected_message]
+        : [];
 
-    \assert($this->entity instanceof Component);
-    $settings = $this->entity->getSettings();
-    $settings['prop_field_definitions']['text']['expression'] = $expression;
+      \assert($this->entity instanceof Component);
+      $settings = $this->entity->getSettings();
+      $settings['prop_field_definitions']['text']['expression'] = $expression;
 
-    // When the settings change, the version will also change.
-    $source = \Drupal::service(ComponentSourceManager::class)
-      ->createInstance(SingleDirectoryComponent::SOURCE_PLUGIN_ID, [
-        'local_source_id' => $this->entity->get('source_local_id'),
-        ...$settings,
-      ]);
-    \assert($source instanceof ComponentSourceInterface);
-    $this->entity
-      ->createVersion($source->generateVersionHash())
-      ->setSettings($settings);
+      // When the settings change, the version will also change.
+      $source = \Drupal::service(ComponentSourceManager::class)
+        ->createInstance(SingleDirectoryComponent::SOURCE_PLUGIN_ID, [
+          'local_source_id' => $this->entity->get('source_local_id'),
+          ...$settings,
+        ]);
+      \assert($source instanceof ComponentSourceInterface);
+      $this->entity
+        ->createVersion($source->generateVersionHash())
+        ->setSettings($settings);
 
-    $this->assertValidationErrors([
-      // Because ::preSave() did not get executed. Irrelevant for this test.
-      'versioned_properties.active' => "'fallback_metadata' is a required key because versioned_properties.%key is active (see config schema type canvas.component.versioned.active.*).",
-    ] + $expected_validation_errors);
+      $this->assertCaseValidationErrors($case, [
+        // Because ::preSave() did not get executed. Irrelevant for this test.
+        'versioned_properties.active' => "'fallback_metadata' is a required key because versioned_properties.%key is active (see config schema type canvas.component.versioned.active.*).",
+      ] + $expected_validation_errors);
+    }
+  }
+
+  /**
+   * Cases for testInvalidPropFieldDefinitionExpression().
+   *
+   * Each case is an expression and its expected validation error, if any.
+   */
+  public static function invalidPropFieldDefinitionExpressionCases(): \Generator {
+    yield ["ℹ︎non_existing_field_type␟value", NULL];
+    yield ["ℹ︎string␟non_existing_field_property", NULL];
+    yield ["nonsense", "<em class=\"placeholder\">nonsense</em> is not a valid prop expression."];
+    yield ["oops_lost_the_prefix_field_type␟value", "<em class=\"placeholder\">oops_lost_the_prefix_field_type␟value</em> is not a valid prop expression."];
+    yield ["ℹ︎string␞this_is_not_a_delta", "<em class=\"placeholder\">ℹ︎string␞this_is_not_a_delta</em> is not a valid prop expression."];
+    yield ["ℹ︎␜entity:node␝title␞␟value", "The expression is valid, but not one of the allowed types: <em class=\"placeholder\">&quot;FieldTypePropExpression&quot;, &quot;FieldTypeObjectPropsExpression&quot;, &quot;ReferenceFieldTypePropExpression&quot;</em>."];
   }
 
 }

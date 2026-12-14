@@ -29,7 +29,6 @@ import {
 } from '@/features/code-editor/utils/utils';
 import { useGetCodeComponentsQuery } from '@/services/componentAndLayout';
 import {
-  getBaseUrl,
   getCanvasSettings,
   getDrupal,
   getDrupalSettings,
@@ -46,10 +45,7 @@ import type { BrandKit } from '@/types/CodeComponent';
 import styles from './Preview.module.css';
 
 const Drupal = getDrupal();
-const CANVAS_MODULE_PATH =
-  `${getBaseUrl()}${getCanvasSettings().canvasModulePath}` as const;
-const CANVAS_MODULE_UI_PATH = `${CANVAS_MODULE_PATH}/ui` as const;
-const PREVIEW_LIB_PATH = 'dist/assets/code-editor-preview.js' as const;
+const previewScriptUrl = getCanvasSettings()?.codeEditorPreviewUrl;
 
 const Preview = ({ isLoading = false }: { isLoading?: boolean }) => {
   const dispatch = useAppDispatch();
@@ -82,9 +78,14 @@ const Preview = ({ isLoading = false }: { isLoading?: boolean }) => {
     useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const parentRef = useRef<HTMLDivElement>(null);
-  const [isJsImportError, setIsJsImportError] = useState(false);
   const { data: codeComponents } = useGetCodeComponentsQuery();
-  const [jsImportNameWithError, setJsImportNameWithError] = useState('');
+  const importedJsComponents = useAppSelector(
+    selectCodeComponentProperty('importedJsComponents'),
+  );
+  const jsImportNameWithError = importedJsComponents.find(
+    (importName) => !codeComponents?.[importName],
+  );
+  const isJsImportError = jsImportNameWithError !== undefined;
 
   const [iframeSrcDoc, setIframeSrcDoc] = useState('');
   const translatableStrings = getTranslatableStrings(sourceCodeJs);
@@ -163,7 +164,7 @@ const Preview = ({ isLoading = false }: { isLoading?: boolean }) => {
         <script id="canvas-code-editor-preview-data" type="application/json">
           ${previewJsData}
         </script>
-        <script type="module" src="${CANVAS_MODULE_UI_PATH}/${PREVIEW_LIB_PATH}"></script>
+        <script type="module" src="${previewScriptUrl}"></script>
       </head>
       <body>
         <div id="canvas-code-editor-preview-root"></div>
@@ -197,7 +198,10 @@ const Preview = ({ isLoading = false }: { isLoading?: boolean }) => {
     return false;
   };
 
-  // Collects all the JS components imported in the component's JS code.
+  // Collects all the JS components imported in the component's JS code. This
+  // must depend only on the source code: the dispatched values trigger an
+  // auto-save, so running it when the list of code components is refetched
+  // sends an auto-save with no changes.
   const collectImportedJsComponents = useCallback(
     (ast: File) => {
       // Returns an array of all the imports that start with '@/components/'.
@@ -210,17 +214,8 @@ const Preview = ({ isLoading = false }: { isLoading?: boolean }) => {
       dispatch(
         setCodeComponentProperty(['dataDependencies', dataDependencies]),
       );
-      setIsJsImportError(false);
-      if (imports.length > 0) {
-        imports.map((importName) => {
-          if (!codeComponents?.[importName]) {
-            setIsJsImportError(true);
-            setJsImportNameWithError(importName);
-          }
-        });
-      }
     },
-    [codeComponents, dispatch],
+    [dispatch],
   );
 
   useEffect(() => {

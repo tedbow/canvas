@@ -4,6 +4,13 @@ import { isolatedPerTest as test } from '../../fixtures/test.js';
 
 import type { Page } from '@playwright/test';
 
+// Worker-scoped options cannot be set per describe block. Conflict detection is
+// installed for the whole file and uninstalled where it must be disabled.
+test.use({
+  modules: ['canvas_dev_cd'],
+  enableTestExtensions: true,
+});
+
 type PendingResponse = {
   data?: Record<string, { data_hash?: string; label?: string }>;
   errors?: Array<{
@@ -345,6 +352,12 @@ test.describe('Conflict UX disabled', () => {
   test.use({
     modules: ['canvas_e2e_support'],
     enableTestExtensions: true,
+  });
+
+  test.beforeEach(async ({ drupal }) => {
+    await drupal.loginAsAdmin();
+    await drupal.uninstallModules(['canvas_dev_cd']);
+    await drupal.logout();
   });
 
   test('treats changes as normal review rows when conflict detection is disabled', async ({

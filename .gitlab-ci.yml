@@ -36,8 +36,9 @@ variables:
 
   # Target a specific release, not 11.x.x-dev, to avoid breaking on evolving
   # test expectations unnecessarily.
-  DRUPAL_CORE: 11.3.22
-  DRUPAL_CORE_NEXT_MINOR: 11.4.13
+  DRUPAL_CORE: 11.4.13
+  DRUPAL_CORE_NEXT_MINOR: 11.5.0
+  DRUPAL_CORE_NEXT_MAJOR: 12.0.0
 
   DRUPAL_TEST_WEBSERVER_USER: www-data
 
@@ -196,6 +197,16 @@ workflow:
 default:
   image: *image-canvas
   interruptible: true
+  # Retries jobs that fail for an infrastructure reason. Jobs that define their
+  # own `retry` do not inherit this, so they merge this anchor instead. See
+  # docs/testing/gitlab-ci.md#automatic-job-retries.
+  retry: &retry-infrastructure
+    max: 2
+    when:
+      - runner_system_failure
+      - runner_external_dependency_failure
+    # Composer exits with code 100 on network errors.
+    exit_codes: 100
 
 renovate:
   stage: validate
@@ -208,8 +219,29 @@ renovate:
     RENOVATE_ENDPOINT: $CI_SERVER_URL/api/v4
     RENOVATE_TOKEN: $GITLAB_CI_RENOVATE_TOKEN
     RENOVATE_GIT_AUTHOR: "Renovate Bot <renovate@example.com>"
+    # Lets the `postUpgradeTasks` in renovate.json write changesets. `$$` is
+    # GitLab's escape for a literal `$`.
+    RENOVATE_ALLOWED_COMMANDS: '["^node scripts/renovate-changeset\\.js [a-z0-9./_-]+$$"]'
   script:
     - renovate $CI_PROJECT_PATH
+
+# Asks an OpenCode agent, with a model from OpenRouter, what each open
+# Renovate update could break, and posts the answer as a merge request comment.
+renovate review:
+  stage: .post
+  interruptible: false
+  allow_failure: true
+  cache: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_SCHEDULE_TYPE == "renovate" && $CI_PROJECT_ROOT_NAMESPACE == "project"
+      when: always
+    - if: $CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  before_script:
+    # OpenCode downloads its binary in a postinstall script.
+    - npm_config_ignore_scripts=false npm install --global @opencode/cli@2
+  script:
+    - node scripts/renovate-review.js
 
 phpstan-is-up-to-date:
   stage: validate
@@ -397,7 +429,7 @@ changesets:
         exit 1
       fi
 
-phpunit (11.3 sqlite):
+phpunit (11.4 sqlite):
   rules:
     - *version-merge-skip-rule
     - *push-rule
@@ -419,7 +451,8 @@ phpunit (11.3 sqlite):
     - *manual-rule
   parallel:
     matrix:
-      # The KUBERNETES_CPU_REQUEST and DRUPAL_TEST_CONCURRENCY values match core.
+      # The KUBERNETES_CPU_REQUEST and DRUPAL_TEST_CONCURRENCY values match core,
+      # except for PHPUnit-Kernel's DRUPAL_TEST_CONCURRENCY.
       - PHPUNIT_TESTSUITE: 'PHPUnit-Unit'
         KUBERNETES_CPU_REQUEST: "4"
         DRUPAL_TEST_CONCURRENCY: '24'
@@ -427,7 +460,8 @@ phpunit (11.3 sqlite):
         CI_PARALLEL_NODE_INDEX: ['1', '2', '3', '4']
         CI_PARALLEL_NODE_TOTAL: '4'
         KUBERNETES_CPU_REQUEST: "10"
-        DRUPAL_TEST_CONCURRENCY: '20'
+        # One worker per requested CPU.
+        DRUPAL_TEST_CONCURRENCY: '10'
       - PHPUNIT_TESTSUITE: 'PHPUnit-Functional'
         KUBERNETES_CPU_REQUEST: "20"
         DRUPAL_TEST_CONCURRENCY: '14'
@@ -474,9 +508,9 @@ phpunit (11.3 sqlite):
         - test-results/*.xml
       annotations: test-results/links.json
 
-phpunit (11.3 mariadb):
-  extends: phpunit (11.3 sqlite)
-  # Only run on nightly, not on push to 1.x — the PHPUnit 11.4 CI jobs already test all DBs, do not repeat for 11.3.
+phpunit (11.4 mariadb):
+  extends: phpunit (11.4 sqlite)
+  # Only run on nightly, not on push to 1.x.
   rules:
     - *nightly-rule
     - *manual-rule
@@ -489,9 +523,9 @@ phpunit (11.3 mariadb):
     MYSQL_PASSWORD: drupal
     MYSQL_ROOT_PASSWORD: root
 
-phpunit (11.3 pgsql):
-  extends: phpunit (11.3 sqlite)
-  # Only run on nightly, not on push to 1.x — the PHPUnit 11.4 CI jobs already test all DBs, do not repeat for 11.3.
+phpunit (11.4 pgsql):
+  extends: phpunit (11.4 sqlite)
+  # Only run on nightly, not on push to 1.x.
   rules:
     - *nightly-rule
     - *manual-rule
@@ -503,9 +537,9 @@ phpunit (11.3 pgsql):
     POSTGRES_USER: drupal
     POSTGRES_PASSWORD: drupal
 
-phpunit (11.3 mysql):
-  extends: phpunit (11.3 sqlite)
-  # Only run on nightly, not on push to 1.x — the PHPUnit 11.4 CI jobs already test all DBs, do not repeat for 11.3.
+phpunit (11.4 mysql):
+  extends: phpunit (11.4 sqlite)
+  # Only run on nightly, not on push to 1.x.
   rules:
     - *nightly-rule
     - *manual-rule
@@ -518,25 +552,35 @@ phpunit (11.3 mysql):
     MYSQL_PASSWORD: drupal
     MYSQL_ROOT_PASSWORD: root
 
-phpunit (11.4 sqlite):
-  extends: phpunit (11.3 sqlite)
+phpunit (11.5 sqlite):
+  extends: phpunit (11.4 sqlite)
   variables:
     DRUPAL_CORE: $DRUPAL_CORE_NEXT_MINOR
 
-phpunit (11.4 mariadb):
-  extends: phpunit (11.3 mariadb)
+phpunit (11.5 mariadb):
+  extends: phpunit (11.4 mariadb)
   variables:
     DRUPAL_CORE: $DRUPAL_CORE_NEXT_MINOR
 
-phpunit (11.4 pgsql):
-  extends: phpunit (11.3 pgsql)
+phpunit (11.5 pgsql):
+  extends: phpunit (11.4 pgsql)
   variables:
     DRUPAL_CORE: $DRUPAL_CORE_NEXT_MINOR
 
-phpunit (11.4 mysql):
-  extends: phpunit (11.3 mysql)
+phpunit (11.5 mysql):
+  extends: phpunit (11.4 mysql)
   variables:
     DRUPAL_CORE: $DRUPAL_CORE_NEXT_MINOR
+
+# Some dev dependencies don't support Drupal 12 yet, so this job ignores their
+# core constraints.
+phpunit (12 sqlite):
+  extends: phpunit (11.4 sqlite)
+  image:
+    name: ghcr.io/drupal-canvas/drupal-testing/canvas:nightly-php8.5
+  variables:
+    DRUPAL_CORE: $DRUPAL_CORE_NEXT_MAJOR
+    DRUPAL_LENIENT: "true"
 
 vitest:
   stage: test
@@ -627,8 +671,20 @@ cypress E2E:
     # If no auto-retry was attempted, use the original exit code.
     - exit $EXIT_CODE
   retry:
-    max: 2
-    exit_codes: 112
+    <<: *retry-infrastructure
+    exit_codes: [100, 112]
+
+# Runs the E2E tests on Drupal 12 on demand. Some dev dependencies don't support
+# Drupal 12 yet, so this job ignores their core constraints.
+cypress E2E (12):
+  extends: cypress E2E
+  rules:
+    - *manual-rule
+  image:
+    name: ghcr.io/drupal-canvas/drupal-testing/canvas:nightly-php8.5
+  variables:
+    DRUPAL_CORE: $DRUPAL_CORE_NEXT_MAJOR
+    DRUPAL_LENIENT: "true"
 
 cypress unit:
   extends: .cypress-base
@@ -647,9 +703,17 @@ cypress unit:
 playwright:
   stage: test
   allow_failure: true
+  # Also retries a shard that exceeds the job timeout, which a hung test or a
+  # slow runner can cause. See docs/testing/gitlab-ci.md#automatic-job-retries.
+  retry:
+    <<: *retry-infrastructure
+    when:
+      - runner_system_failure
+      - runner_external_dependency_failure
+      - job_execution_timeout
   parallel:
     matrix:
-      - SHARD: [ "1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7" ]
+      - SHARD: [ "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8" ]
         #PROJECT: [ "chromium", "firefox", "webkit" ]
   rules:
     - *version-merge-skip-rule
@@ -674,6 +738,9 @@ playwright:
     _TARGET_DB_TYPE: sqlite
     DRUPAL_TEST_BASE_URL: http://localhost
     DRUPAL_TEST_PLAYWRIGHT_SKIP_TEARDOWN: true
+    KUBERNETES_CPU_REQUEST: "4"
+    PLAYWRIGHT_TAG: "@drupal-11"
+    PLAYWRIGHT_BLOB_REPORT_DIR: blob-report
   before_script:
     - !reference [ .drupal-with-dev-dependencies ]
     - !reference [ .canvas-ui ]
@@ -682,7 +749,7 @@ playwright:
     # already has this Playwright version's, then runs the tests.
     - npm run test:playwright -- --shard=$SHARD
   after_script:
-    - cp -R _drupal/web/modules/contrib/$CI_PARENT_PROJECT_NAME/blob-report $CI_PROJECT_DIR/blob-report
+    - cp -R _drupal/web/modules/contrib/$CI_PARENT_PROJECT_NAME/blob-report $CI_PROJECT_DIR/$PLAYWRIGHT_BLOB_REPORT_DIR
     # Prints the tests that failed in this attempt to the job log. The `flaky
     # tests report` job compares the attempts of a retried job, to find tests
     # that pass on a job retry. The log outlives the blob report artifact.
@@ -692,27 +759,59 @@ playwright:
         npx playwright merge-reports --reporter=json ./blob-report > /tmp/playwright-shard.json \
           && node scripts/flaky-tests-report.js --shard-summary /tmp/playwright-shard.json \
           || echo "Could not summarize the Playwright results."
+        # Shows the flaky tests in the merge request.
+        node scripts/flaky-tests-report.js --code-quality /tmp/playwright-shard.json > $CI_PROJECT_DIR/gl-code-quality-report.json \
+          || echo "Could not report the flaky tests."
       fi
   artifacts:
     when: always
     expire_in: 1 day
     paths:
-      - blob-report/
+      - $PLAYWRIGHT_BLOB_REPORT_DIR/
+    reports:
+      codequality: gl-code-quality-report.json
 
+# Runs the tests on Drupal 12.
+playwright (12):
+  extends: playwright
+  image:
+    name: ghcr.io/drupal-canvas/drupal-testing/canvas:nightly-php8.5
+  variables:
+    DRUPAL_CORE: $DRUPAL_CORE_NEXT_MAJOR
+    # Some dev dependencies don't support D12 yet.kk
+    DRUPAL_LENIENT: "true"
+    PLAYWRIGHT_TAG: "@drupal-12"
+    PLAYWRIGHT_BLOB_REPORT_DIR: blob-report-12
+
+# Merges the results of the `playwright` (Drupal 11) and `playwright (12)` jobs
+# into one HTML report, where each test has a `@drupal-11` or `@drupal-12` tag.
 playwright-reports:
   stage: report
   image: *image-node
   rules: !reference [playwright, rules]
   needs:
     - playwright
+    - playwright (12)
   variables:
     GIT_STRATEGY: none
   cache: []
   script:
-    - mkdir -p test-results
-    - npx playwright merge-reports --reporter=html ./blob-report
+    - mkdir -p test-results blob-report-all
+    # The merged HTML report, served from this job's artifacts. The `dotenv`
+    # report passes the URL to `environment:url`, which shows it in the merge
+    # request.
+    - export PLAYWRIGHT_REPORT_URL="https://${CI_PROJECT_NAMESPACE}.${CI_PAGES_DOMAIN:-pages.drupalcode.org}/-/${CI_PROJECT_NAME}/-/jobs/${CI_JOB_ID}/artifacts/playwright-report/index.html"
+    - echo "PLAYWRIGHT_REPORT_URL=${PLAYWRIGHT_REPORT_URL}" > test-results/playwright-report.env
+    # The blob report files of both Drupal core versions have the same names.
+    - |
+      for file in blob-report/*.zip; do cp "$file" "blob-report-all/drupal-11-$(basename "$file")"; done
+      for file in blob-report-12/*.zip; do cp "$file" "blob-report-all/drupal-12-$(basename "$file")"; done
+    - npx playwright merge-reports --reporter=html ./blob-report-all
+    # The JUnit reports of the two versions have the same test names, so the
+    # Drupal 12 test names start with `[Drupal 12]`.
     - npx playwright merge-reports --reporter=junit ./blob-report > test-results/playwright.xml
-    # Read by the `flaky tests report` job.
+    - npx playwright merge-reports --reporter=junit ./blob-report-12 | sed 's/<testcase name="/<testcase name="[Drupal 12] /' > test-results/playwright-12.xml
+    # Read by the `flaky tests report` job, which ignores the Drupal 12 results.
     - npx playwright merge-reports --reporter=json ./blob-report > test-results/playwright.json
     - |
       cat > test-results/links.json << EOF
@@ -721,37 +820,12 @@ playwright-reports:
           {
             "external_link": {
               "label": "Playwright test report",
-              "url": "https://${CI_PROJECT_NAMESPACE}.${CI_PAGES_DOMAIN:-pages.drupalcode.org}/-/${CI_PROJECT_NAME}/-/jobs/${CI_JOB_ID}/artifacts/playwright-report/index.html"
+              "url": "${PLAYWRIGHT_REPORT_URL}"
             }
           }
         ]
       }
       EOF
-    - |
-      # Fail this job if any upstream Playwright jobs failed. Checking via the
-      # GitLab API (rather than the merged JUnit XML) catches infrastructure
-      # failures where no blob report was produced and tests="0" in the XML.
-      UPSTREAM_FAILURES=$(node -e '
-        (async () => {
-          const url = `${process.env.CI_API_V4_URL}/projects/${process.env.CI_PROJECT_ID}/pipelines/${process.env.CI_PIPELINE_ID}/jobs?per_page=100`;
-          const resp = await fetch(url, { headers: { "JOB-TOKEN": process.env.CI_JOB_TOKEN } });
-          if (!resp.ok) {
-            process.stderr.write(`GitLab API error: ${resp.status} ${resp.statusText}\n`);
-            process.exit(1);
-          }
-          const jobs = await resp.json();
-          const n = jobs.filter(j =>
-            j.name.startsWith("playwright") && !j.name.startsWith("playwright-") &&
-            j.status === "failed"
-          ).length;
-          process.stdout.write(String(n));
-        })().catch(e => { process.stderr.write(e.message + "\n"); process.exit(1); });
-      ')
-      if [ "${UPSTREAM_FAILURES}" -gt 0 ]; then
-        echo "❌ ${UPSTREAM_FAILURES} Playwright job(s) failed. See the HTML report for details."
-        exit 1
-      fi
-      echo "✅ All Playwright jobs passed."
   artifacts:
     expose_as: 'Playwright Test Reports'
     when: always
@@ -762,13 +836,75 @@ playwright-reports:
     reports:
       junit:
         - test-results/playwright.xml
+        - test-results/playwright-12.xml
       annotations: test-results/links.json
+      dotenv: test-results/playwright-report.env
+  environment:
+    name: Playwright report/$CI_COMMIT_REF_SLUG
+    url: $PLAYWRIGHT_REPORT_URL
+    deployment_tier: testing
+    auto_stop_in: 6 months
+
+# Fails the pipeline when a Playwright job failed. This is separate from
+# `playwright-reports`, because GitLab only links to an environment when its
+# deployment succeeds, and the report is most useful when tests fail.
+playwright-status:
+  stage: report
+  image: *image-node
+  rules: !reference [playwright, rules]
+  needs:
+    - job: playwright
+      artifacts: false
+    - job: playwright (12)
+      artifacts: false
+  variables:
+    GIT_STRATEGY: none
+    # The jobs to check: `playwright: [1/8]`, `playwright (12): [1/8]` and so
+    # on.
+    PLAYWRIGHT_JOB_NAME_PATTERN: '^playwright( \(12\))?(: \[.*\])?$'
+  cache: []
+  script:
+    - |
+      # Fail this job if any upstream Playwright jobs failed. Checking via the
+      # GitLab API (rather than the merged JUnit XML) catches infrastructure
+      # failures where no blob report was produced and tests="0" in the XML.
+      UPSTREAM_FAILURES=$(node -e '
+        (async () => {
+          const url = `${process.env.CI_API_V4_URL}/projects/${process.env.CI_PROJECT_ID}/pipelines/${process.env.CI_PIPELINE_ID}/jobs?per_page=100`;
+          // A pipeline can have more than 100 jobs, so read every page.
+          const jobs = [];
+          for (let page = 1; ; page++) {
+            const resp = await fetch(`${url}&page=${page}`, { headers: { "JOB-TOKEN": process.env.CI_JOB_TOKEN } });
+            if (!resp.ok) {
+              process.stderr.write(`GitLab API error: ${resp.status} ${resp.statusText}\n`);
+              process.exit(1);
+            }
+            const batch = await resp.json();
+            jobs.push(...batch);
+            if (batch.length < 100) {
+              break;
+            }
+          }
+          const pattern = new RegExp(process.env.PLAYWRIGHT_JOB_NAME_PATTERN);
+          const n = jobs.filter(j =>
+            pattern.test(j.name) &&
+            j.status === "failed"
+          ).length;
+          process.stdout.write(String(n));
+        })().catch(e => { process.stderr.write(e.message + "\n"); process.exit(1); });
+      ')
+      if [ "${UPSTREAM_FAILURES}" -gt 0 ]; then
+        echo "❌ ${UPSTREAM_FAILURES} Playwright job(s) failed. See the HTML report for details."
+        exit 1
+      fi
+      echo "✅ All Playwright jobs passed."
 
 # Records Playwright tests that failed and then passed on a retry, jobs that
 # failed for a reason other than their script (for example, a terminated
-# runner pod), and merged merge requests. Scans all pipelines of the project,
-# and adds recent data to the CSV files already published under `flaky-tests/`,
-# so the record outlives the artifacts and logs. See
+# runner pod), the speed and timed-out tests of each Playwright job, and merged
+# merge requests. Scans all pipelines of the project, and adds recent data to
+# the CSV files already published under `flaky-tests/`, so the record
+# outlives the artifacts and logs. See
 # docs/testing/playwright.md#flaky-tests.
 flaky tests report:
   stage: report
@@ -796,6 +932,27 @@ flaky tests report:
     publish: flaky-tests
     path_prefix: flaky-tests
     expire_in: never
+
+# Labels merge requests without activity as stale, and closes them if they stay
+# inactive. A manual run from the UI only prints what it would do. See
+# docs/testing/gitlab-ci.md#stale-merge-requests.
+stale merge requests:
+  stage: report
+  image: *image-node
+  interruptible: false
+  needs: []
+  cache: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_SCHEDULE_TYPE == "stale-merge-requests" && $CI_PROJECT_ROOT_NAMESPACE == "project"
+      variables:
+        STALE_MRS_ARGS: ""
+    - if: $CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+      variables:
+        STALE_MRS_ARGS: "--dry-run"
+  script:
+    - node scripts/close-stale-merge-requests.js $STALE_MRS_ARGS
 
 # Builds and tests every npm workspace package. Runs against an installed
 # Drupal site because the CLI's integration tests exercise the Internal HTTP
@@ -943,13 +1100,13 @@ publish packages:
     - git config --local user.email "no-reply@drupal.org"
     - git config --local user.name "drupal.org GitLab CI"
     - git remote set-url origin https://gitlab-ci-token:${GITLAB_CI_RELEASE_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git
-    # Fetch existing tags so `changeset tag` below only creates missing ones.
+    # Fetch existing tags so `changeset git-tag` below only creates missing ones.
     - git fetch --tags --quiet --depth=1 origin
     - npx changeset publish
     # `changeset publish` only tags what it published in this run; `changeset
-    # tag` backfills tags for versions published by an earlier, partially
+    # git-tag` backfills tags for versions published by an earlier, partially
     # failed run so a retry leaves the git bookkeeping complete.
-    - npx changeset tag
+    - npx changeset git-tag
     - git push origin --tags
 
 # User facing documentation.

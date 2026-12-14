@@ -143,14 +143,14 @@ final class JavaScriptComponent extends ConfigEntityBase implements CanvasAssetI
    *
    * @see ::buildPreview()
    */
-  private static ComponentSourceManager $componentSourceManagerForPreviews;
+  protected static ComponentSourceManager $componentSourceManagerForPreviews;
 
   /**
    * Shared instance of the AutoSaveManager, for previews.
    *
    * @see ::buildPreview()
    */
-  private static AutoSaveManager $autoSaveManagerForPreviews;
+  protected static AutoSaveManager $autoSaveManagerForPreviews;
 
   /**
    * {@inheritdoc}
@@ -872,7 +872,7 @@ final class JavaScriptComponent extends ConfigEntityBase implements CanvasAssetI
    */
   public function checkRequirements(): void {
     $definition = $this->toSdcDefinition();
-    $metadata = new ComponentMetadata($definition, app_root: '', enforce_schemas: TRUE);
+    $metadata = new ComponentMetadata($definition, '', TRUE);
     $messages = [];
     try {
       ComponentMetadataRequirementsChecker::check(

@@ -9,10 +9,11 @@ use Drupal\canvas\Access\ViewModeAccessCheck;
 use Drupal\canvas\Config\ThemeSettingsDiscovery;
 use Drupal\canvas\ContentTranslation\ComponentTreeFieldSymmetricalTranslationSynchronizer;
 use Drupal\canvas\CoreBugFix\ConfigEntityQueryFactory;
-use Drupal\canvas\CoreBugFix\TypedConfigManagerWithCachePollutionFix;
 use Drupal\canvas\Plugin\ComponentPluginManager;
+use Drupal\canvas\Validation\EmptyOptionalPropsComponentValidator;
 use Drupal\canvas\Validation\JitSafeRegexValidator;
 use Drupal\canvas\Validation\JsonSchema\CanvasColorStringConstraint;
+use Drupal\canvas\Validation\JsonSchema\CanvasColorTypeConstraint;
 use Drupal\canvas\Validation\JsonSchema\ContentEntityReferenceObjectConstraint;
 use Drupal\canvas\Validation\JsonSchema\UriSchemeAwareFormatConstraint;
 use Drupal\canvas\Workspace\CanvasMainWorkspaceNegotiator;
@@ -95,9 +96,12 @@ class CanvasServiceProvider extends ServiceProviderBase {
     $factory->addMethodCall('setConstraintClass', ['format', UriSchemeAwareFormatConstraint::class]);
     $factory->addMethodCall('setConstraintClass', ['object', ContentEntityReferenceObjectConstraint::class]);
     $factory->addMethodCall('setConstraintClass', ['string', CanvasColorStringConstraint::class]);
+    $factory->addMethodCall('setConstraintClass', ['type', CanvasColorTypeConstraint::class]);
     $container->setDefinition(Validator::class, new Definition(Validator::class, [
       new Reference(Factory::class),
     ]));
+    // @see \Drupal\canvas\Validation\EmptyOptionalPropsComponentValidator
+    $validator->setClass(EmptyOptionalPropsComponentValidator::class);
     // Clear existing calls.
     $validator->setMethodCalls();
     $validator->addMethodCall(
@@ -135,11 +139,6 @@ class CanvasServiceProvider extends ServiceProviderBase {
     // @todo Remove this once Canvas relies on a Drupal core version that includes https://www.drupal.org/i/2862699.
     $container->getDefinition('entity.query.config')
       ->setClass(ConfigEntityQueryFactory::class);
-
-    // Alter the typed config manager to fix a cache pollution bug.
-    // @todo Remove this once Canvas relies on a Drupal core version that includes https://www.drupal.org/i/3400181.
-    $container->getDefinition('config.typed')
-      ->setClass(TypedConfigManagerWithCachePollutionFix::class);
 
     parent::alter($container);
   }

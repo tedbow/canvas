@@ -60,7 +60,8 @@ properties:
   "sync": {
     "pages": true,
     "contentTemplates": true,
-    "pageTemplates": true
+    "pageTemplates": true,
+    "brandKit": true
   }
 }
 ```
@@ -79,6 +80,7 @@ properties:
 | `sync.contentTemplates` | `true`                | Include content templates in `pull`, `push`, and `reconcile-media`. Set to `false` to exclude content templates by default. |
 | `pageTemplatesDir`      | `"page-templates"`    | Directory where page templates (page variants) are stored in the filesystem.                                                |
 | `sync.pageTemplates`    | `true`                | Include page templates in `pull`, `push`, and `reconcile-media`. Set to `false` to exclude page templates by default.       |
+| `sync.brandKit`         | `true`                | Include brand kit (fonts and colors) in `pull` and `push`. Set to `false` to exclude the brand kit by default.              |
 
 If `canvas.config.json` is not present, the CLI will use the default values
 shown above. For existing projects, if `globalCssPath` is not set and
@@ -197,8 +199,9 @@ uses [unifont](https://github.com/unjs/unifont) for provider-based families.
 For user-facing Brand Kit docs, see
 [Code Components - Brand Kit](../../docs/user/src/content/docs/code-components/brand-kit.mdx).
 
-**canvas.brand-kit.json shape:** The file has a top-level **`fonts`** key (other
-brand kit keys may be added later). Under `fonts`:
+**canvas.brand-kit.json shape:** The file has top-level **`fonts`** and
+**`colors`** keys; for `colors`, see [Colors (Brand Kit)](#colors-brand-kit).
+Under `fonts`:
 
 - **`defaults`** (optional): Default `weights`, `styles`, and `subsets` applied
   to provider-based families when not overridden per family.
@@ -245,8 +248,14 @@ Configuration sources are applied in order of precedence from highest to lowest:
 4. Global `.canvasrc` file in your home directory
 
 You can copy the
-[`.env.example` file](https://git.drupalcode.org/project/canvas/-/blob/1.x/cli/.env.example)
-to get started.
+[`.env.example` file](https://git.drupalcode.org/project/canvas/-/blob/1.x/packages/cli/.env.example)
+to `.env` and follow the comments for your chosen authentication method.
+
+If you're switching from client credentials to interactive login, remove the old
+`CANVAS_CLIENT_ID` setting from your shell, `.env`, or `~/.canvasrc` so login
+can use the site's advertised client ID or fall back to `cli-login`. For a
+custom login consumer, set `CANVAS_CLIENT_ID` to its client ID or pass
+`--client-id` to `canvas login`.
 
 | CLI argument             | Environment variable               | Description                                                                                                                                                                                           |
 | ------------------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -285,16 +294,17 @@ Configuration sources are applied in order of precedence from highest to lowest:
 3. **Default values** - Built-in defaults if nothing else is specified
 
 **For canvas.config.json sync properties** (`sync.pages`,
-`sync.contentTemplates`, and `sync.pageTemplates`):
+`sync.contentTemplates`, `sync.pageTemplates`, and `sync.brandKit`):
 
 Configuration sources are applied in order of precedence from highest to lowest:
 
-1. **Command-line arguments** (`--no-pages`, `--no-content-templates`, and
-   `--no-page-templates`) - Highest priority
+1. **Command-line arguments** (`--no-pages`, `--no-content-templates`,
+   `--no-page-templates`, and `--no-include-brand-kit`) - Highest priority
 2. **canvas.config.json** - Values defined in your project's config file
-3. **Sync environment variables** (the deprecated `CANVAS_INCLUDE_PAGES` and
-   `CANVAS_INCLUDE_CONTENT_TEMPLATES`; page templates have none) - Used only
-   when the matching `sync.*` key is omitted from `canvas.config.json`
+3. **Sync environment variables** (`CANVAS_INCLUDE_BRAND_KIT` and the deprecated
+   `CANVAS_INCLUDE_PAGES` and `CANVAS_INCLUDE_CONTENT_TEMPLATES`; page templates
+   have none) - Used only when the matching `sync.*` key is omitted from
+   `canvas.config.json`
 4. **Default values** - Built-in defaults if nothing else is specified
 
 Example: If you have `"componentDir": "components"` in `canvas.config.json` but
@@ -395,8 +405,8 @@ stay managed in the Canvas editor instead of the authored codebase.
 Pull code components, global CSS, package.json, local modules imported by
 components, pages, content templates, page templates, and brand kit (fonts and
 colors) from Drupal to your local filesystem. Brand kit sync is on by default
-when `canvas.brand-kit.json` is present; use `--no-include-brand-kit` to skip
-it.
+and does not require an existing `canvas.brand-kit.json`; use
+`--no-include-brand-kit` to skip it.
 
 If the project's `package.json` was stored on a previous `push`, it is
 reconciled with the local file during pull. When no local `package.json` exists,
@@ -848,15 +858,18 @@ npx canvas login [options]
 **Options:**
 
 - `--site-url <url>`: Canvas site URL (prompted if not provided)
-- `--client-id <id>`: OAuth client ID for the consumer configured in Drupal
-  admin
+- `--client-id <id>`: OAuth client ID. Falls back to `cli-login` if no client ID
+  is configured or discovered.
+- `--scope <scopes>`: Space-separated OAuth scopes. Falls back to the consumer's
+  default scopes if none are configured or discovered. Each requested scope must
+  have the Authorization Code grant enabled in Drupal.
 - `--port <number>`: Local callback port (default: `4444`). The consumer's
   redirect URI must match: `http://localhost:<port>/callback`.
 
 **Example:**
 
 ```bash
-npx canvas login --site-url https://example.com --client-id my-cli-client
+npx canvas login --site-url https://example.com
 ```
 
 The CLI opens your browser to the Drupal login page, waits for authorization,
@@ -933,3 +946,81 @@ from
 and validates authored pages, content templates, and page templates. With
 `--fix` option specified, also applies automatic fixes available for some
 validation rules.
+
+---
+
+### Headless frontend management
+
+Enable `canvas_headless` and `canvas_oauth` on the Drupal site. On existing
+sites, run database updates to install `canvas:headless:frontends`. All three
+commands use this scope, which maps to `administer canvas headless frontends`.
+If your OAuth consumer restricts scopes for the Client Credentials grant,
+include `canvas:headless:frontends` in its allowed scopes.
+
+For browser login, authorize a new token after changing scopes. If discovery
+does not advertise the scope, request it explicitly or, if your login uses the
+consumer's default scopes, add it to the consumer's Authorization Code scopes at
+`/admin/config/services/consumer`.
+
+```bash
+npx canvas login --site-url https://drupal.example.com --scope canvas:headless:frontends
+```
+
+`login --scope` replaces the requested scope list, so include any other scopes
+you need in the same quoted, space-separated value. With client credentials,
+override the default scope with `--scope` or `CANVAS_SCOPE`.
+
+---
+
+### `headless:add`
+
+Register an absolute HTTP(S) frontend URL without a trailing slash. Adding an
+existing URL leaves the list unchanged unless you use `--default` to move it to
+the first position. Registration does not synchronize components; see
+[headless setup](https://git.drupalcode.org/project/canvas/-/tree/1.x/modules/canvas_headless#setup).
+
+**Usage:**
+
+```bash
+npx canvas headless:add <url> [--default]
+```
+
+**Example:**
+
+```bash
+npx canvas headless:add http://localhost:3000 --default
+```
+
+---
+
+### `headless:remove`
+
+Remove a frontend registration without deleting components or content. Removing
+the default makes the next frontend the default. Removing an unregistered URL
+succeeds without changes.
+
+**Usage:**
+
+```bash
+npx canvas headless:remove [url] [-y, --yes]
+```
+
+Omit the URL to select one or more frontends interactively. The CLI removes
+selected URLs one at a time and stops on the first failure; earlier removals
+remain applied. For scripts, pass both the URL and `--yes` to skip confirmation:
+
+```bash
+npx canvas headless:remove https://app.example.com --yes
+```
+
+---
+
+### `headless:list`
+
+List registered frontend URLs in order. The first is marked `(default)`.
+
+**Usage:**
+
+```bash
+npx canvas headless:list
+```

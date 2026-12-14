@@ -90,6 +90,8 @@ final class FallbackInputTest extends ApiLayoutControllerTestBase {
     // @see \Drupal\Tests\canvas\Kernel\CanvasKernelTestBase::setUp()
     $this->installWorkspacesSchema();
     $this->createAutoSaveWorkspace();
+    // The system configuration includes the default image toolkit.
+    $this->installConfig(['system']);
     // Install and configure the default theme.
     $this->container->get(ThemeInstallerInterface::class)->install(['stark']);
     $this->container->get(ConfigFactoryInterface::class)->getEditable('system.theme')->set('default', 'stark')->save();
