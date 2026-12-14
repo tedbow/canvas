@@ -88,7 +88,6 @@ final class ApiAutoSaveControllerCacheabilityTest extends FunctionalTestBase {
       'access content',
       AutoSaveManager::PUBLISH_PERMISSION,
     ]);
-    self::assertInstanceOf(AccountInterface::class, $publisher);
     self::assertFalse(\Drupal::service(CanvasUiAccessCheck::class)->access($publisher)->isAllowed());
     $this->drupalLogin($publisher);
 

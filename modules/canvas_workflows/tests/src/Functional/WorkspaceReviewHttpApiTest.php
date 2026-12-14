@@ -14,7 +14,6 @@ use Drupal\Core\Url;
 use Drupal\node\Entity\Node;
 use Drupal\Tests\canvas\Functional\HttpApiTestBase;
 use Drupal\Tests\canvas\Traits\ContribStrictConfigSchemaTestTrait;
-use Drupal\user\UserInterface;
 use Drupal\workspaces\Entity\Workspace;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use GuzzleHttp\RequestOptions;
@@ -117,7 +116,6 @@ class WorkspaceReviewHttpApiTest extends HttpApiTestBase {
       'administer workspaces',
       self::transitionPermission('submit_for_review'),
     ]);
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     $status = 'canvas_workflows.api.workspaces.status';
     $schedule = 'canvas_workflows.api.workspaces.schedule';
@@ -171,7 +169,6 @@ class WorkspaceReviewHttpApiTest extends HttpApiTestBase {
       JavaScriptComponent::ADMIN_PERMISSION,
       'view any workspace',
     ]);
-    \assert($limited instanceof UserInterface);
     $this->drupalLogin($limited);
     $this->assertRefusal($this->send('POST', $status, 'campaign', ['transition' => 'submit_for_review']), 403);
     $this->assertRefusal($this->send('POST', $schedule, 'campaign', ['publishAt' => \time() + 86400]), 403);
@@ -192,14 +189,12 @@ class WorkspaceReviewHttpApiTest extends HttpApiTestBase {
 
     // Without the permission the field is not on the form.
     $editor = $this->createUser(['administer workspaces']);
-    \assert($editor instanceof UserInterface);
     $this->drupalLogin($editor);
     $this->drupalGet($edit_path);
     $this->assertSession()->statusCodeEquals(200);
     $this->assertSession()->fieldNotExists('canvas_review_workflow');
 
     $review_admin = $this->createUser(['administer workspaces', WorkspaceReview::ADMIN_PERMISSION]);
-    \assert($review_admin instanceof UserInterface);
     $this->drupalLogin($review_admin);
     $this->drupalGet($edit_path);
     $select = $this->assertSession()->selectExists('canvas_review_workflow');
@@ -246,7 +241,6 @@ class WorkspaceReviewHttpApiTest extends HttpApiTestBase {
       'view any workspace',
       self::transitionPermission('submit_for_review'),
     ]);
-    \assert($reviewer instanceof UserInterface);
     $this->drupalLogin($reviewer);
     $this->drupalGet($publish_path);
     $this->assertSession()->statusCodeEquals(403);
@@ -285,7 +279,6 @@ class WorkspaceReviewHttpApiTest extends HttpApiTestBase {
       self::transitionPermission('approve'),
       self::transitionPermission('send_back'),
     ]);
-    \assert($publisher instanceof UserInterface);
     $this->drupalLogin($publisher);
     $this->drupalGet($publish_path, ['query' => ['destination' => '/admin/config/workflow/workspaces']]);
     $assert_state('In review');

@@ -4,6 +4,8 @@ import { isolatedPerTest as test } from '../../fixtures/test.js';
 
 import type { Page } from '@playwright/test';
 
+test.use({ modules: ['canvas_workflows'] });
+
 // The review panel explains every refused review request with one of these
 // notices. Each scenario names the HTTP status the server answers with and
 // the notice the panel must show. The responses are real: the test drives
@@ -99,8 +101,6 @@ const openScheduleDialog = async (page: Page) => {
 test.describe('Workspace review refusals', () => {
   // The editor role from the shared setup may publish workspaces but has no
   // review-transition permissions.
-  test.use({ modules: ['canvas_workflows'] });
-
   test.beforeEach(async ({ drupal }) => {
     await drupal.loginAsAdmin();
     await drupal.addPermissions({

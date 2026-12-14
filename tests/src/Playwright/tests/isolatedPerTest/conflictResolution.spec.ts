@@ -7,7 +7,7 @@ import type { Page } from '@playwright/test';
 // Worker-scoped options cannot be set per describe block. Conflict detection is
 // installed for the whole file and uninstalled where it must be disabled.
 test.use({
-  modules: ['canvas_dev_cd'],
+  modules: ['canvas_dev_cd', 'canvas_e2e_support'],
   enableTestExtensions: true,
 });
 
@@ -148,11 +148,6 @@ const openPublishReview = async (page: Page) => {
 };
 
 test.describe('Conflict UX enabled', () => {
-  test.use({
-    modules: ['canvas_dev_cd', 'canvas_e2e_support'],
-    enableTestExtensions: true,
-  });
-
   test('shows review-list conflict controls and opens the resolver', async ({
     page,
     drupal,
@@ -349,11 +344,6 @@ test.describe('Conflict UX enabled', () => {
 });
 
 test.describe('Conflict UX disabled', () => {
-  test.use({
-    modules: ['canvas_e2e_support'],
-    enableTestExtensions: true,
-  });
-
   test.beforeEach(async ({ drupal }) => {
     await drupal.loginAsAdmin();
     await drupal.uninstallModules(['canvas_dev_cd']);

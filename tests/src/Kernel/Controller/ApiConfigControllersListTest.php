@@ -69,6 +69,7 @@ final class ApiConfigControllersListTest extends CanvasKernelTestBase {
       'route.menu_active_trails:main',
       'theme',
       'user.permissions',
+      'workspace',
     ], $stock_cacheability->getCacheContexts());
     self::assertEqualsCanonicalizing([
       'component_plugins',

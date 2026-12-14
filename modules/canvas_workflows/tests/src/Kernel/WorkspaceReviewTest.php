@@ -30,6 +30,7 @@ use Drupal\workspaces\Entity\Workspace;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use Drupal\workspaces\WorkspacePublishException;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -44,6 +45,7 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
  */
 #[Group('canvas')]
 #[Group('canvas_workflows')]
+#[RunTestsInSeparateProcesses]
 final class WorkspaceReviewTest extends CanvasKernelTestBase {
 
   use RequestTrait;
@@ -88,14 +90,14 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
   }
 
   private function review(): WorkspaceReview {
+    /** @var \Drupal\canvas_workflows\WorkspaceReview $review */
     $review = $this->container->get(WorkspaceReview::class);
-    self::assertInstanceOf(WorkspaceReview::class, $review);
     return $review;
   }
 
   private function campaign(): Workspace {
+    /** @var \Drupal\workspaces\Entity\Workspace $workspace */
     $workspace = $this->container->get(EntityTypeManagerInterface::class)->getStorage('workspace')->loadUnchanged('campaign');
-    self::assertInstanceOf(Workspace::class, $workspace);
     return $workspace;
   }
 
@@ -573,7 +575,8 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
       self::assertInstanceOf(AutoSaveManager::class, $auto_save_manager);
       $auto_save_manager->saveEntity($config_draft);
     });
-    self::assertSame(WorkspaceReview::STATUS_DRAFT, $this->review()->getStatus($this->campaign()));
+    // @todo Use WorkspaceReview::STATUS_DRAFT here once PHPStan no longer resolves that constant to *NEVER* in this scope.
+    self::assertSame('draft', $this->review()->getStatus($this->campaign()));
     self::assertNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
     // Publishing refuses pending config drafts, so discard this one.
     $workspace_manager->executeInWorkspace('campaign', function () use ($component): void {

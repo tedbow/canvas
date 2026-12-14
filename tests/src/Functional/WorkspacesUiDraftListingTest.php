@@ -16,6 +16,7 @@ use Drupal\user\Entity\User;
 use Drupal\workspaces\Entity\Workspace;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\Validator\ConstraintViolation;
 use Symfony\Component\Validator\ConstraintViolationList;
 
@@ -30,6 +31,7 @@ use Symfony\Component\Validator\ConstraintViolationList;
  * @see \Drupal\workspaces\WorkspaceViewBuilder
  * @see \Drupal\workspaces\Form\WorkspaceDeleteForm
  */
+#[RunTestsInSeparateProcesses]
 #[Group('canvas')]
 #[Group('canvas_auto_save')]
 final class WorkspacesUiDraftListingTest extends FunctionalTestBase {

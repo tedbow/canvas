@@ -1807,12 +1807,12 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
       'bypass node access',
       'view any workspace',
     ]);
-    $create_page = function (string $workspace_header): Response {
+    $create_page = function (string $workspace_header, string $path): Response {
       $this->startNewRequest();
       $request = $this->sessionRequest('POST', Url::fromRoute('canvas.api.content.create', ['entity_type' => Page::ENTITY_TYPE_ID])->toString(), [
         'title' => 'New page',
         'status' => FALSE,
-        'path' => '/new-page',
+        'path' => $path,
         'components' => [],
       ]);
       $request->headers->set(WorkspaceRequestSubscriber::HEADER, $workspace_header);
@@ -1826,7 +1826,7 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $initial_page_count = $page_count();
 
     // Main needs no workspace permission: Canvas permissions govern it.
-    self::assertSame(Response::HTTP_CREATED, $create_page('live')->getStatusCode());
+    self::assertSame(Response::HTTP_CREATED, $create_page('live', '/new-page')->getStatusCode());
     self::assertSame($initial_page_count + 1, $page_count());
 
     // In someone else's workspace, a viewer can read, stage and discard.
@@ -1835,7 +1835,9 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $request = $this->sessionRequest('GET', Url::fromRoute('canvas.api.content.list', ['entity_type' => Page::ENTITY_TYPE_ID])->toString());
     $request->headers->set(WorkspaceRequestSubscriber::HEADER, 'campaign');
     self::assertSame(Response::HTTP_OK, $this->request($request)->getStatusCode());
-    self::assertSame(Response::HTTP_CREATED, $create_page('campaign')->getStatusCode());
+    // Path aliases are not workspace-aware, so the staged page needs its own
+    // alias: the one above is already stored for the Live page.
+    self::assertSame(Response::HTTP_CREATED, $create_page('campaign', '/new-page-campaign')->getStatusCode());
     self::assertSame($initial_page_count + 2, $page_count());
     self::assertNotEmpty($this->container->get(WorkspaceTrackerInterface::class)->getTrackedEntities('campaign', Page::ENTITY_TYPE_ID));
     $this->startNewRequest();

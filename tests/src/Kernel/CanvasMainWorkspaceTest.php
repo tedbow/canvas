@@ -29,6 +29,7 @@ use Drupal\workspaces\WorkspaceManager;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\SessionInterface;
@@ -44,6 +45,7 @@ use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
  */
 #[Group('canvas')]
 #[Group('canvas_auto_save')]
+#[RunTestsInSeparateProcesses]
 final class CanvasMainWorkspaceTest extends CanvasKernelTestBase {
 
   use UserCreationTrait;

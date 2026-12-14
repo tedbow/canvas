@@ -519,7 +519,6 @@ class AssertionControllerTest extends KernelTestBase {
     Workspace::create(['id' => 'campaign', 'label' => 'Campaign'])->save();
     Workspace::create(['id' => 'other', 'label' => 'Other'])->save();
     $workspace_editor = $this->createUser(['access canvas headless preview', 'view any workspace']);
-    \assert($workspace_editor instanceof UserInterface);
     $this->setCurrentUser($workspace_editor);
     $this->switchWorkspace('campaign');
   }

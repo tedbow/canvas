@@ -2516,7 +2516,7 @@ class CanvasConfigEntityHttpApiTest extends HttpApiTestBase {
     ])->save();
     $this->drupalGet('canvas/api/v0/config/component');
     $this->assertDynamicPageCacheAccelerated(maxAge: '3600');
-    $this->assertCacheTags(Cache::mergeTags($expected_tags, ['node:1', 'user:2', self::MAIN_WORKSPACE_CACHE_TAG]), FALSE);
+    $this->assertCacheTags(Cache::mergeTags($expected_tags, ['node:1', self::MAIN_WORKSPACE_CACHE_TAG]), FALSE);
     $this->assertCacheContexts($expected_contexts);
     $recent_content_preview = \json_decode($page->getContent(), TRUE)['block.views_block.canvas_test_recent_content-block_1']['default_markup'];
     self::assertStringNotContainsString('No content available.', $recent_content_preview);

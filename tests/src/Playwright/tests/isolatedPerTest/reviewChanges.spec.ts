@@ -97,11 +97,6 @@ const keepOldVersion = async (page: Page, entityId: number) => {
 };
 
 test.describe('Review selected changes', () => {
-  test.use({
-    modules: ['canvas_dev_cd'],
-    enableTestExtensions: true,
-  });
-
   test('reviews a Page change before discarding or publishing', async ({
     page,
     drupal,
@@ -242,9 +237,9 @@ test.describe('Review selected changes', () => {
     await page.getByLabel('Title').fill('Article One');
     await page.getByLabel('Save as').selectOption('published');
     await page.getByRole('button', { name: 'Save' }).click();
-    await expect(
-      page.getByRole('contentinfo', { name: 'Status message' }),
-    ).toContainText('Article One has been created.');
+    await expect(page.locator('[data-drupal-messages]')).toContainText(
+      'Article One has been created.',
+    );
     await drupal.addPermissions({
       role: 'editor',
       permissions: [

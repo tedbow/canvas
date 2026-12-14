@@ -1,9 +1,17 @@
-import { execDrush } from '@drupal-canvas/test-utils';
 import { expect } from '@playwright/test';
 
 import { isolatedPerTest as test } from '../../fixtures/test.js';
 
 import type { Page } from '@playwright/test';
+
+// "Review changes" (the full-page review) is part of the dev conflict
+// detection UX, so the whole file enables it. canvas_e2e_support provides the
+// route that creates a child workspace (core's workspace API can; Canvas
+// cannot).
+test.use({
+  modules: ['canvas_dev_cd', 'canvas_e2e_support'],
+  enableTestExtensions: true,
+});
 
 type WorkspacesResponse = {
   data: {
@@ -27,6 +35,30 @@ const listWorkspaces = async (page: Page): Promise<WorkspacesResponse> => {
 // Sorted, as the API does not promise an order.
 const workspaceIds = (workspaces: WorkspacesResponse) =>
   workspaces.data.map((workspace) => workspace.id).sort();
+
+// Canvas workspaces are always top-level; a child workspace is made through
+// core's workspace API, via a canvas_e2e_support route (Drush is not a dev
+// dependency).
+const addChildWorkspace = async (
+  page: Page,
+  id: string,
+  label: string,
+  parent: string,
+) => {
+  const csrfResponse = await page.request.get('/session/token');
+  expect(csrfResponse.ok()).toBe(true);
+  const response = await page.request.post(
+    '/canvas-test/create-child-workspace',
+    {
+      headers: { 'X-CSRF-Token': await csrfResponse.text() },
+      data: { id, label, parent },
+    },
+  );
+  expect(
+    response.ok(),
+    `Child workspace creation failed (${response.status()}): ${await response.text()}`,
+  ).toBe(true);
+};
 
 const deleteWorkspace = async (page: Page, label: string) => {
   await page.getByTestId('canvas-workspace-switcher').click();
@@ -343,10 +375,7 @@ test.describe('Workspaces', () => {
       await addWorkspace(page, 'Campaign');
       await canvas.waitForEditorUi();
       // Canvas cannot create child workspaces; core's workspace API can.
-      await execDrush(
-        `php:eval '\\Drupal\\workspaces\\Entity\\Workspace::create(["id" => "child", "label" => "Child", "parent" => "campaign"])->save();'`,
-        drupal.drupalSite,
-      );
+      await addChildWorkspace(page, 'child', 'Child', 'campaign');
 
       await deleteWorkspace(page, 'Campaign');
       const deleteResponse = page.waitForResponse(
@@ -373,9 +402,6 @@ test.describe('Workspaces', () => {
   });
 
   test.describe('Full-page review', () => {
-    // "Review changes" is part of the dev conflict detection UX.
-    test.use({ modules: ['canvas_dev_cd'], enableTestExtensions: true });
-
     test('Publishing a named workspace from the full-page review keeps it active', async ({
       page,
       drupal,
