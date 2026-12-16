@@ -264,8 +264,7 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
 
 1. **BREAKING: no per-item publish.** You publish the whole workspace. One
    invalid item blocks it with grouped per-item violations.
-   [ADR 25](0025-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)
-   adds the publish of a selection, in the Canvas UI only.
+   See the amendment of 2026-12-15 for the publish of a selection.
 2. Drafts are real entities: standard storage, revisions, cache tags,
    authorship, and visibility to other modules, read through core
    negotiation.
@@ -333,3 +332,11 @@ the workspace is the unit of publish. Workspaces and Workspaces UI become hard d
     Live (consequence 5): the external API answers such a PATCH with a 409.
 14. A site with neither Toolbar nor Navigation shows no active workspace
     outside the editor, as with core Workspaces alone.
+
+## Amendments
+
+- 2026-12-15: [ADR 27](0027-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)
+  lets Canvas publish a selection of a workspace's pending changes. Where this
+  ADR says that a publish takes no selection, or that an invalid or conflicted
+  change blocks the whole workspace (decisions 2 and 5, consequences 1 and 9),
+  that now holds for the publish of a whole workspace.

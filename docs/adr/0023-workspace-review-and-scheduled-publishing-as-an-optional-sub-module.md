@@ -49,7 +49,7 @@ and can't be scheduled.
    exists stays blocked from publishing. A workspace with a review workflow
    publishes as a whole, unless the workflow allows an approved workspace to
    publish a selection of its changes
-   ([ADR 25](0025-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)).
+   ([ADR 27](0027-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)).
    Only workspaces of core's `default`
    provider are in the review process. Workspaces of other providers never
    have a review workflow and have no transitions. That covers Main, which

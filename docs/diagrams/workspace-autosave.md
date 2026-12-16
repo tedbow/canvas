@@ -18,7 +18,7 @@ which rolls them back when the publish fails later; a publish from any other
 surface is refused while the workspace holds config drafts. The Canvas API can
 also publish a selection of the pending changes: the publisher moves them to a
 temporary workspace and publishes that one (see
-[ADR 0025](../adr/0025-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)). A content draft
+[ADR 0027](../adr/0027-publish-a-selection-of-a-workspace-through-a-temporary-workspace.md)). A content draft
 the storage layer rejected blocks the publish until it is re-saved or
 discarded.
 
