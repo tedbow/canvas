@@ -311,9 +311,14 @@ describe('PublishReview workspace states', () => {
       statusIsApproved: true,
       scheduledPublishAt: 2_000_000_000,
       availableTransitions: [{ id: 'send_back', label: 'Send back to draft' }],
+      access: { ...inReviewWorkspace.access, publishSelection: true },
     });
     await openReview(user);
 
+    // Nothing can be published from the panel until the schedule is canceled,
+    // so nothing can be selected either.
+    expect(screen.getByText('1 unpublished change')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     await user.click(
       screen.getByRole('button', { name: 'Send back to draft' }),
     );

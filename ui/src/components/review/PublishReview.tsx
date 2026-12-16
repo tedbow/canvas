@@ -139,9 +139,12 @@ const PublishReview: React.FC<PublishReviewProps> = ({
   // resolved first. A selection cannot hold a conflicted change.
   const hasUnresolvedConflicts = conflictUxEnabled && conflictCount > 0;
 
+  const isScheduled = workflowsEnabled && !!workspace?.scheduledPublishAt;
+
   // A workspace under review is reviewed and published as a whole, unless
-  // its workflow allows a selection and it is approved.
-  const selectionEnabled = canPublishSelection(workspace);
+  // its workflow allows a selection and it is approved. A scheduled workspace
+  // has no publish button until the schedule is canceled.
+  const selectionEnabled = canPublishSelection(workspace) && !isScheduled;
   const [selectedChanges, setSelectedChanges] = useState<UnpublishedChange[]>(
     [],
   );
@@ -375,7 +378,6 @@ const PublishReview: React.FC<PublishReviewProps> = ({
       </Callout.Root>
     );
 
-  const isScheduled = workflowsEnabled && !!workspace?.scheduledPublishAt;
   const needsReview = workflowsEnabled && !!workspace?.requireReview;
   const availableTransitions = workflowsEnabled
     ? (workspace?.availableTransitions ?? [])
