@@ -3982,6 +3982,40 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
   }
 
   /**
+   * A selected config entity publishes with its staged translations.
+   *
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
+   */
+  public function testPublishSelectedConfigWithTranslation(): void {
+    $variant = $this->createLiveTranslatablePageVariant();
+    $manager = $this->autoSaveManager();
+    $language_manager = $this->container->get(LanguageManagerInterface::class);
+    self::assertInstanceOf(ConfigurableLanguageManagerInterface::class, $language_manager);
+    $config_name = $variant->getConfigDependencyName();
+    $live_label = static fn (): mixed => $language_manager->getLanguageConfigOverride('fr', $config_name)->get('label');
+    $stage = static function (string $label, string $fr_label) use ($manager, $variant): void {
+      $manager->saveEntity((clone $variant)->set('label', $label));
+      $manager->saveEntity($variant->getTranslation('fr')->setData('label', $fr_label));
+    };
+    $other_key = $this->stageValidConfigDraft();
+    $variant_key = AutoSaveWorkspace::ID . ':' . AutoSaveFallbackStore::targetKey($variant);
+
+    // The pending list does not show the translation. A selection of the
+    // other draft leaves it staged.
+    $stage('Hero draft', 'Héros');
+    self::assertEqualsCanonicalizing(
+      [$variant_key, AutoSaveWorkspace::ID . ':' . $other_key],
+      \array_keys($manager->getAllAutoSaveList(with_entities: FALSE, with_conflicts: FALSE)),
+    );
+    $this->canvasPublisher()->publishSelected(AutoSaveWorkspace::ID, [$variant_key]);
+    self::assertSame('Hero draft', PageVariant::load('hero')?->label());
+    self::assertSame('Héros', $live_label());
+    $this->assertConfigDraftNotPublished($other_key);
+    self::assertSame([AutoSaveWorkspace::ID . ':' . $other_key], $this->pendingKeys(AutoSaveWorkspace::ID));
+    self::assertCount(1, $this->container->get(AutoSaveFallbackStore::class)->getAllDrafts(AutoSaveWorkspace::ID));
+  }
+
+  /**
    * A translation that the pending list hides is not published unannounced.
    *
    * The selection names every listed change, but not all that is pending, so
@@ -4085,6 +4119,42 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     }
     self::assertSame('live', $this->liveName($entity));
     self::assertCount(2, $this->pendingKeys('campaign'));
+  }
+
+  /**
+   * An unselected draft moderation state does not block a selection.
+   *
+   * @see ::testStoppedPublishStagesNothing()
+   */
+  public function testPublishSelectedWithContentModeration(): void {
+    // The language module's install hook needs its config.
+    $this->installConfig(['language']);
+    $this->container->get(ModuleInstallerInterface::class)->install(['content_moderation']);
+    $workflow = $this->createEditorialWorkflow();
+    $this->addEntityTypeAndBundleToWorkflow($workflow, 'entity_test_mulrevpub', 'entity_test_mulrevpub');
+    $keys = [];
+    $entities = [];
+    foreach (['published', 'draft'] as $state) {
+      $entity = EntityTestMulRevPub::create(['name' => 'live', 'status' => TRUE, 'moderation_state' => 'published']);
+      $entity->save();
+      $draft = clone $entity;
+      $draft->set('name', "$state draft");
+      $draft->set('moderation_state', $state);
+      $this->autoSaveManager()->saveEntity($draft);
+      $entities[$state] = $entity;
+      $keys[$state] = AutoSaveWorkspace::ID . ":entity_test_mulrevpub:{$entity->id()}:en";
+    }
+    try {
+      $this->canvasPublisher()->publishSelected(AutoSaveWorkspace::ID, [$keys['draft']]);
+      self::fail('A selection with a draft moderation state was published.');
+    }
+    catch (WorkspacePublishException $e) {
+      self::assertStringContainsString('unpublished moderation state', $e->getMessage());
+    }
+    self::assertSame(1, $this->canvasPublisher()->publishSelected(AutoSaveWorkspace::ID, [$keys['published']]));
+    self::assertSame('published draft', $this->liveName($entities['published']));
+    self::assertSame('live', $this->liveName($entities['draft']));
+    self::assertSame([$keys['draft']], $this->pendingKeys(AutoSaveWorkspace::ID));
   }
 
   /**

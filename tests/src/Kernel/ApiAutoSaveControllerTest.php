@@ -11,6 +11,7 @@ use Drupal\canvas\Controller\ApiAutoSaveController;
 use Drupal\canvas\Controller\ConflictResolutionOutcomeEnum;
 use Drupal\canvas\Controller\ErrorCodesEnum;
 use Drupal\canvas\Entity\AssetLibrary;
+use Drupal\canvas\Entity\BrandKit;
 use Drupal\canvas\Entity\Component;
 use Drupal\canvas\Entity\ContentTemplate;
 use Drupal\canvas\Entity\JavaScriptComponent;
@@ -1680,10 +1681,21 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
       ],
     ], $errors[0]);
     self::assertSame('Hero', JavaScriptComponent::load('hero')?->label());
-    // The global asset library on its own, or with the component, publishes.
+    // So do those of the brand kit.
+    $workspace_manager->executeInWorkspace($workspace_id, static function () use ($auto_save_manager): void {
+      $brand_kit = BrandKit::load(BrandKit::GLOBAL_ID);
+      \assert($brand_kit instanceof BrandKit);
+      $auto_save_manager->saveEntity($brand_kit->set('label', 'Brand kit draft'));
+    });
+    $brand_kit_key = "$workspace_id:brand_kit:global";
+    $reviewed = $this->reviewedChanges();
     $response = $this->publishReviewed($workspace_id, $reviewed, [$component_key, $library_key]);
+    self::assertSame(Response::HTTP_FAILED_DEPENDENCY, $response->getStatusCode());
+    self::assertSame([$brand_kit_key], \array_column(\array_column(static::decodeResponse($response)['errors'], 'source'), 'pointer'));
+    // With both, the component publishes.
+    $response = $this->publishReviewed($workspace_id, $reviewed, [$component_key, $library_key, $brand_kit_key]);
     self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
-    self::assertSame(['message' => 'Successfully published 2 items.'], static::decodeResponse($response));
+    self::assertSame(['message' => 'Successfully published 3 items.'], static::decodeResponse($response));
     $config_storage = fn (string $entity_type_id) => $this->container->get(EntityTypeManagerInterface::class)->getStorage($entity_type_id);
     self::assertSame('Hero draft', $config_storage(JavaScriptComponent::ENTITY_TYPE_ID)->loadUnchanged('hero')?->label());
     self::assertSame('Library draft', $config_storage(AssetLibrary::ENTITY_TYPE_ID)->loadUnchanged(AssetLibrary::GLOBAL_ID)?->label());
