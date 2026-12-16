@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\canvas_headless\EventSubscriber;
 
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\Entity\ComponentTreeEntityInterface;
 use Drupal\canvas\Entity\ContentTemplate;
 use Drupal\canvas\Entity\PageVariant;
@@ -22,6 +23,8 @@ use Drupal\Core\Render\PageDisplayVariantSelectionEvent;
 use Drupal\Core\Render\RenderEvents;
 use Drupal\Core\Routing\AdminContext;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\workspaces\WorkspaceManagerInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 
@@ -37,6 +40,9 @@ final class EmbeddedPreviewSubscriber implements EventSubscriberInterface {
     private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly PageVariantResolver $pageVariantResolver,
     private readonly RequestStack $requestStack,
+    // NULL while a 1.x site has not yet run canvas_update_11201().
+    #[Autowire(service: 'workspaces.manager')]
+    private readonly ?WorkspaceManagerInterface $workspaceManager,
   ) {}
 
   /**
@@ -130,8 +136,10 @@ final class EmbeddedPreviewSubscriber implements EventSubscriberInterface {
 
     $query_string = $request->getQueryString();
     $frontend_path = $request->getPathInfo() . ($query_string === NULL ? '' : '?' . $query_string);
-    $event->addCacheContexts(['url.path', 'url.query_args']);
+    // The preview mints its assertion in the workspace this page renders in.
+    $event->addCacheContexts(['url.path', 'url.query_args', 'workspace']);
     $event->setPluginId(EmbeddedHeadlessPreviewPageVariant::PLUGIN_ID);
+    \assert($this->workspaceManager !== NULL);
     $configuration = [
       'can_manage_frontends' => $this->currentUser->hasPermission('administer canvas headless frontends'),
       'content_api_path' => $request->getBaseUrl() . CanvasContentApiRequest::API_PATH,
@@ -139,6 +147,9 @@ final class EmbeddedPreviewSubscriber implements EventSubscriberInterface {
       'frontend_base_path' => (string) (parse_url($frontend->baseUrl, PHP_URL_PATH) ?? ''),
       'frontend_origin' => $frontend->origin,
       'preview_url' => $frontend->baseUrl . $frontend_path,
+      // Sent as the X-Canvas-Workspace header the mint route requires.
+      // @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+      'staging_workspace_id' => AutoSaveWorkspace::stagingId($this->workspaceManager),
     ];
     if ($content_route->isPreview) {
       // Unsaved form values and revision content require the editor's token.

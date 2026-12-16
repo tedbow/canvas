@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\canvas_headless\Kernel;
 
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\Entity\Component;
 use Drupal\canvas\Entity\ContentTemplate;
 use Drupal\canvas\Entity\Page;
@@ -36,7 +37,8 @@ use Drupal\Tests\node\Traits\ContentTypeCreationTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\Role;
 use Drupal\user\RoleInterface;
-use Drupal\user\UserInterface;
+use Drupal\workspaces\Entity\Workspace;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
@@ -97,6 +99,42 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
   }
 
   /**
+   * Tests that the preview names the workspace its page renders in.
+   *
+   * The embedded preview sends it as the X-Canvas-Workspace header the mint
+   * route requires, so a page rendered in a named workspace previews that
+   * workspace's drafts.
+   *
+   * @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+   */
+  public function testPreviewNamesTheActiveWorkspace(): void {
+    $page = Page::create([
+      'title' => 'Canvas page',
+      'status' => TRUE,
+      'components' => [],
+    ]);
+    $page->save();
+    Workspace::create(['id' => 'campaign', 'label' => 'Campaign'])->save();
+
+    $event = $this->container->get(WorkspaceManagerInterface::class)
+      ->executeInWorkspace('campaign', fn (): PageDisplayVariantSelectionEvent => $this->selectVariant($page));
+    self::assertContains('workspace', $event->getCacheContexts());
+    self::assertSame('campaign', $event->getPluginConfiguration()['staging_workspace_id']);
+
+    $plugin = $this->container
+      ->get('plugin.manager.display_variant')
+      ->createInstance($event->getPluginId(), $event->getPluginConfiguration());
+    self::assertInstanceOf(EmbeddedHeadlessPreviewPageVariant::class, $plugin);
+    $plugin->setMainContent(['#markup' => 'Original Canvas tree']);
+    $plugin->setTitle('Canvas page');
+    $build = $plugin->build();
+    self::assertSame(
+      'campaign',
+      $build['#content']['canvas_headless_preview']['#attached']['drupalSettings']['canvas']['headlessPreview']['stagingWorkspaceId'] ?? NULL,
+    );
+  }
+
+  /**
    * Tests replacing an entity-owned component tree with the iframe variant.
    */
   public function testEntityComponentTreeSelectsPreview(): void {
@@ -111,6 +149,7 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
     self::assertSame(EmbeddedHeadlessPreviewPageVariant::PLUGIN_ID, $event->getPluginId());
     self::assertContains('user.permissions', $event->getCacheContexts());
     self::assertContains('user.roles:authenticated', $event->getCacheContexts());
+    self::assertContains('workspace', $event->getCacheContexts());
     self::assertSame([
       'can_manage_frontends' => FALSE,
       'content_api_path' => '/canvas/content-api',
@@ -118,6 +157,10 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
       'frontend_base_path' => '/app',
       'frontend_origin' => 'https://frontend.example',
       'preview_url' => 'https://frontend.example/app/page/' . $page->id(),
+      // The mint route requires the workspace the page was rendered in. No
+      // workspace is active here, so that is Main, which mints no claim.
+      // @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+      'staging_workspace_id' => AutoSaveWorkspace::ID,
     ], $event->getPluginConfiguration());
 
     $plugin = $this->container
@@ -132,6 +175,10 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
     self::assertSame(
       ['canvas_headless/headless.preview'],
       $build['#content']['canvas_headless_preview']['#attached']['library'],
+    );
+    self::assertSame(
+      AutoSaveWorkspace::ID,
+      $build['#content']['canvas_headless_preview']['#attached']['drupalSettings']['canvas']['headlessPreview']['stagingWorkspaceId'] ?? NULL,
     );
     $this->container->get('messenger')->addStatus('Canvas page saved.');
     $this->container->get('messenger')->addWarning('Review the published content.');
@@ -305,7 +352,10 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
       'status' => FALSE,
     ]);
     $template->save();
-    self::assertSame('simple_page', $this->selectVariant($node)->getPluginId());
+    // A variable, so that PHPStan does not keep this narrowed type for the
+    // same call after the template is enabled.
+    $disabled_template_variant_id = $this->selectVariant($node)->getPluginId();
+    self::assertSame('simple_page', $disabled_template_variant_id);
     $template->enable()->save();
     self::assertSame(EmbeddedHeadlessPreviewPageVariant::PLUGIN_ID, $this->selectVariant($node)->getPluginId());
 
@@ -514,10 +564,6 @@ final class EmbeddedPreviewSubscriberTest extends CanvasKernelTestBase {
     $other_editor = $this->createUser([...$preview_permissions, 'view own unpublished content']);
     $reader = $this->createUser(['access content', 'view own unpublished content', Page::EDIT_PERMISSION]);
     $page_editor = $this->createUser([...$preview_permissions, Page::EDIT_PERMISSION]);
-    self::assertInstanceOf(UserInterface::class, $author);
-    self::assertInstanceOf(UserInterface::class, $other_editor);
-    self::assertInstanceOf(UserInterface::class, $reader);
-    self::assertInstanceOf(UserInterface::class, $page_editor);
     $author_draft = Node::create([
       'type' => 'article',
       'title' => 'Never published draft',

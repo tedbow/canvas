@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\canvas_headless\Kernel;
 
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
+use Drupal\canvas\Controller\ErrorCodesEnum;
 use Drupal\canvas\Entity\PageVariant;
+use Drupal\canvas\Entity\Pattern;
+use Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber;
+use Drupal\canvas\Exception\Workspace\WorkspaceConflictException;
 use Drupal\canvas_headless\PreviewAssertionFactory;
 use Drupal\Core\Url;
 use Drupal\KernelTests\KernelTestBase;
@@ -13,8 +18,12 @@ use Drupal\node\Entity\Node;
 use Drupal\node\Entity\NodeType;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use Drupal\Tests\canvas\Kernel\Traits\RequestTrait;
+use Drupal\Tests\canvas\Traits\WorkspacesSchemaTestTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\UserInterface;
+use Drupal\workspaces\Entity\Workspace;
+use Drupal\workspaces\WorkspaceInterface;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use Lcobucci\JWT\Encoding\JoseEncoder;
 use Lcobucci\JWT\Token\Parser;
 use Lcobucci\JWT\UnencryptedToken;
@@ -24,6 +33,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
@@ -42,6 +52,7 @@ class AssertionControllerTest extends KernelTestBase {
 
   use RequestTrait;
   use UserCreationTrait;
+  use WorkspacesSchemaTestTrait;
 
   /**
    * {@inheritdoc}
@@ -68,6 +79,8 @@ class AssertionControllerTest extends KernelTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
+    // The mint route requires the editor to name its workspace.
+    $this->defaultWorkspaceHeader = WorkspaceRequestSubscriber::LIVE;
     $this->installEntitySchema('user');
     $this->installEntitySchema('node');
     $this->installEntitySchema('path_alias');
@@ -112,7 +125,6 @@ class AssertionControllerTest extends KernelTestBase {
       'access content',
       PageVariant::ADMIN_PERMISSION,
     ]);
-    \assert($editor instanceof UserInterface);
     $this->editor = $editor;
   }
 
@@ -129,7 +141,6 @@ class AssertionControllerTest extends KernelTestBase {
    */
   public function testMintIsDeniedWithoutPermission(): void {
     $no_permission_user = $this->createUser(['access content']);
-    \assert($no_permission_user instanceof UserInterface);
     $this->setCurrentUser($no_permission_user);
     $this->expectException(AccessDeniedHttpException::class);
     $this->request(self::mintRequest(['path' => '/some-path']));
@@ -243,6 +254,28 @@ class AssertionControllerTest extends KernelTestBase {
   }
 
   /**
+   * Tests minting for a pattern without a canonical URL.
+   */
+  public function testMintForPattern(): void {
+    Pattern::create([
+      'id' => 'cards',
+      'label' => 'Cards',
+      'component_tree' => [],
+    ])->save();
+
+    $this->setCurrentUser($this->editor);
+    $response = $this->request(self::mintRequest([
+      'entity_type' => Pattern::ENTITY_TYPE_ID,
+      'entity' => 'cards',
+    ]));
+
+    self::assertSame(200, $response->getStatusCode());
+    $claims = self::decodeAssertion($response->getContent());
+    self::assertSame('/?_canvas_pattern=cards', $claims->claims()->get('path'));
+    self::assertFalse($claims->claims()->has('previewContext'));
+  }
+
+  /**
    * Tests signed rendering context for activation, renewal, and recovery.
    */
   public function testMintPreviewLanguage(): void {
@@ -290,7 +323,6 @@ class AssertionControllerTest extends KernelTestBase {
     // An unpublished node owned by someone else: the editor holds neither
     // "view any unpublished content" nor ownership, so view access fails.
     $other_user = $this->createUser();
-    \assert($other_user instanceof UserInterface);
     $node = Node::create([
       'type' => 'article',
       'title' => 'Unpublished article',
@@ -338,12 +370,47 @@ class AssertionControllerTest extends KernelTestBase {
   }
 
   /**
+   * Tests that minting requires the editor to name its workspace.
+   *
+   * The assertion's workspace claim comes from the active workspace. Without
+   * the X-Canvas-Workspace header the mint cannot tell whether that is the
+   * workspace the editor works in.
+   */
+  public function testMintRequiresWorkspaceHeader(): void {
+    $this->defaultWorkspaceHeader = NULL;
+    $this->setCurrentUser($this->editor);
+    $this->expectException(BadRequestHttpException::class);
+    $this->expectExceptionMessage(\sprintf('This route requires the %s header', WorkspaceRequestSubscriber::HEADER));
+    $this->request(self::mintRequest(['path' => '/some-path']));
+  }
+
+  /**
+   * Tests that minting refuses a workspace the session has left.
+   *
+   * A Canvas tab loaded in one workspace mints while another tab has switched
+   * the session to a different workspace. The mint returns 409 (Conflict)
+   * instead of an assertion for the other workspace's drafts.
+   */
+  public function testMintRefusesWorkspaceTheSessionLeft(): void {
+    $this->setUpWorkspaces();
+    $response = $this->request(self::mintRequest(['path' => '/some-path'], 'campaign'));
+    self::assertSame('campaign', self::decodeAssertion($response->getContent())->claims()->get(PreviewAssertionFactory::WORKSPACE_CLAIM));
+
+    // Another tab switches the session.
+    $this->switchWorkspace('other');
+    $this->expectException(ConflictHttpException::class);
+    $this->request(self::mintRequest(['path' => '/some-path'], 'campaign'));
+  }
+
+  /**
    * Tests that the standalone renewal route redirects back into the app.
    */
   public function testRenewRedirectsIntoTheApp(): void {
     $this->setCurrentUser($this->editor);
     foreach (self::providerPreviewPaths() as [$query, $expected_path]) {
-      $url = Url::fromRoute('canvas_headless.renew', [], ['query' => $query])->toString();
+      $url = Url::fromRoute('canvas_headless.renew', [], [
+        'query' => $query + [PreviewAssertionFactory::RENEW_WORKSPACE_PARAMETER => AutoSaveWorkspace::ID],
+      ])->toString();
       $response = $this->request(Request::create($url));
 
       self::assertTrue($response->isRedirection());
@@ -382,14 +449,104 @@ class AssertionControllerTest extends KernelTestBase {
   }
 
   /**
+   * Tests that the renewal route requires the workspace parameter.
+   */
+  public function testRenewRequiresWorkspaceParameter(): void {
+    $this->setCurrentUser($this->editor);
+    $url = Url::fromRoute('canvas_headless.renew', [], ['query' => ['path' => '/some-path']])->toString();
+    $this->expectException(BadRequestHttpException::class);
+    $this->expectExceptionMessage(\sprintf('The %s query parameter is required.', PreviewAssertionFactory::RENEW_WORKSPACE_PARAMETER));
+    $this->request(Request::create($url));
+  }
+
+  /**
+   * Tests that renewal refuses a workspace the session has left.
+   *
+   * A standalone tab renews by navigating to the assertion's renewUrl, which
+   * cannot carry the X-Canvas-Workspace header. The renewUrl names the
+   * workspace the assertion was minted in, so once another tab switches the
+   * session, renewal returns 409 (Conflict) instead of redirecting into the
+   * other workspace's drafts.
+   */
+  public function testRenewRefusesWorkspaceTheSessionLeft(): void {
+    $this->setUpWorkspaces();
+    $response = $this->request(self::mintRequest(['path' => '/some-path'], 'campaign'));
+    $renew_url = self::decodeAssertion($response->getContent())->claims()->get('renewUrl');
+    self::assertIsString($renew_url);
+
+    // While the session stays in the workspace, renewal enters it again.
+    $response = $this->request(Request::create($renew_url, 'GET', ['path' => '/some-path']));
+    self::assertTrue($response->isRedirection());
+    parse_str((string) parse_url((string) $response->headers->get('Location'), PHP_URL_QUERY), $query);
+    self::assertIsString($query['assertion']);
+    self::assertSame('campaign', self::decodeAssertion($query['assertion'])->claims()->get(PreviewAssertionFactory::WORKSPACE_CLAIM));
+
+    // Another tab switches the session.
+    $this->switchWorkspace('other');
+    $this->expectException(ConflictHttpException::class);
+    $this->request(Request::create($renew_url, 'GET', ['path' => '/some-path']));
+  }
+
+  /**
+   * Tests that renewal into a deleted workspace says it no longer exists.
+   */
+  public function testRenewRefusesDeletedWorkspace(): void {
+    $this->setUpWorkspaces();
+    $this->switchWorkspace('other');
+    $response = $this->request(self::mintRequest(['path' => '/some-path'], 'other'));
+    $renew_url = self::decodeAssertion($response->getContent())->claims()->get('renewUrl');
+    self::assertIsString($renew_url);
+
+    // Another tab switches the session, then deletes the workspace.
+    $this->switchWorkspace('campaign');
+    $other = Workspace::load('other');
+    \assert($other instanceof WorkspaceInterface);
+    $other->delete();
+    try {
+      $this->request(Request::create($renew_url, 'GET', ['path' => '/some-path']));
+      self::fail('Renewal into a deleted workspace was not refused.');
+    }
+    catch (WorkspaceConflictException $e) {
+      self::assertSame(ErrorCodesEnum::WorkspaceNoLongerExists, $e->errorCode);
+    }
+  }
+
+  /**
+   * Creates two workspaces and switches an editor's session to "campaign".
+   */
+  private function setUpWorkspaces(): void {
+    $this->installWorkspacesSchema();
+    Workspace::create(['id' => 'campaign', 'label' => 'Campaign'])->save();
+    Workspace::create(['id' => 'other', 'label' => 'Other'])->save();
+    $workspace_editor = $this->createUser(['access canvas headless preview', 'view any workspace']);
+    $this->setCurrentUser($workspace_editor);
+    $this->switchWorkspace('campaign');
+  }
+
+  /**
+   * Switches the session to a workspace, as core's workspace switcher does.
+   */
+  private function switchWorkspace(string $workspace_id): void {
+    $workspace = Workspace::load($workspace_id);
+    \assert($workspace instanceof WorkspaceInterface);
+    $this->container->get(WorkspaceManagerInterface::class)->setActiveWorkspace($workspace);
+  }
+
+  /**
    * Builds a POST request to the assertion minting endpoint.
    *
    * @param array<string, string> $query
    *   Query parameters identifying the session entry point.
+   * @param string|null $workspace
+   *   The X-Canvas-Workspace header value, or NULL to send none.
    */
-  private static function mintRequest(array $query): Request {
+  private static function mintRequest(array $query, ?string $workspace = NULL): Request {
     $url = Url::fromRoute('canvas_headless.assertion', [], ['query' => $query])->toString();
-    return Request::create($url, 'POST');
+    $request = Request::create($url, 'POST');
+    if ($workspace !== NULL) {
+      $request->headers->set(WorkspaceRequestSubscriber::HEADER, $workspace);
+    }
+    return $request;
   }
 
   /**

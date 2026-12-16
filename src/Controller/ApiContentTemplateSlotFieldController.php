@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Drupal\canvas\Controller;
 
-use Drupal\canvas\ContentTranslation\ComponentTreeFieldSymmetricalTranslationSynchronizer;
 use Drupal\canvas\Entity\ContentTemplate;
 use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItem;
 use Drupal\canvas\Plugin\Validation\Constraint\ValidExposedSlotConstraint;
@@ -12,7 +11,6 @@ use Drupal\canvas\Workspace\OptionalWorkspaceManagerTrait;
 use Drupal\Core\Entity\EntityFieldManagerInterface;
 use Drupal\Core\Entity\EntityStorageException;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
-use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\field\Entity\FieldConfig;
 use Drupal\field\Entity\FieldStorageConfig;
 use Drupal\workspaces\WorkspaceManagerInterface;
@@ -38,13 +36,21 @@ final class ApiContentTemplateSlotFieldController extends ApiControllerBase {
   use OptionalWorkspaceManagerTrait;
 
   /**
-   * The machine-name prefix for slot fields created from the expose dialog.
+   * Whether a field is a slot field: a component tree field with the prefix.
+   *
+   * @param string $field_type
+   *   The field type.
+   * @param string $field_name
+   *   The field's machine name.
+   *
+   * @see \Drupal\canvas\Plugin\Validation\Constraint\ValidExposedSlotConstraint::SLOT_FIELD_NAME_PREFIX
    */
-  public const string FIELD_NAME_PREFIX = 'canvas_slot_';
+  public static function isSlotField(string $field_type, string $field_name): bool {
+    return $field_type === ComponentTreeItem::PLUGIN_ID && \str_starts_with($field_name, ValidExposedSlotConstraint::SLOT_FIELD_NAME_PREFIX);
+  }
 
   public function __construct(
     private readonly EntityFieldManagerInterface $entityFieldManager,
-    private readonly ModuleHandlerInterface $moduleHandler,
     private readonly EntityTypeManagerInterface $entityTypeManager,
     // NULL while a 1.x site has not yet run canvas_update_11201().
     #[Autowire(service: 'workspaces.manager')]
@@ -54,10 +60,10 @@ final class ApiContentTemplateSlotFieldController extends ApiControllerBase {
   /**
    * Lists the slot fields a template can reuse.
    *
-   * Returns every `component_tree` field on this bundle, plus slot fields on
-   * other bundles of the entity type, whose storage can be added here. Each
-   * item reports whether it is on this bundle and how many of this bundle's
-   * entities have content in it. Fields with the most content come first.
+   * Returns every slot field on this bundle, plus slot fields on other bundles
+   * of the entity type, whose storage can be added here. Each item reports
+   * whether it is on this bundle and how many of this bundle's entities have
+   * content in it. Fields with the most content come first.
    *
    * Fields that the template's exposed slots already reference are included:
    * the editor filters them out, as it holds the template's auto-saved exposed
@@ -72,11 +78,10 @@ final class ApiContentTemplateSlotFieldController extends ApiControllerBase {
     $map = $this->entityFieldManager->getFieldMapByFieldType(ComponentTreeItem::PLUGIN_ID);
     $fields = [];
     foreach ($map[$entity_type_id] ?? [] as $field_name => $info) {
-      $on_this_bundle = \in_array($bundle, $info['bundles'], TRUE);
-      // The create path attaches only prefixed slot fields to another bundle.
-      if (!$on_this_bundle && !\str_starts_with($field_name, self::FIELD_NAME_PREFIX)) {
+      if (!self::isSlotField(ComponentTreeItem::PLUGIN_ID, $field_name)) {
         continue;
       }
+      $on_this_bundle = \in_array($bundle, $info['bundles'], TRUE);
       // Take the label from this bundle's field config, or any bundle's if the
       // field is not on this one yet.
       $label_bundle = $on_this_bundle ? $bundle : \reset($info['bundles']);
@@ -101,11 +106,13 @@ final class ApiContentTemplateSlotFieldController extends ApiControllerBase {
    * The field is not added to any form or view display: its content is the
    * canvas itself, merged into the template's target slot at render time.
    * Only templates of the view mode that can expose slots accept new fields.
-   *
    * The field is saved to Live, also when a workspace is active: core refuses
    * to save field config in a workspace, and a field cannot be staged.
    */
   public function create(Request $request, ContentTemplate $content_template): JsonResponse {
+    if ($content_template->getTargetEntityTypeId() !== ValidExposedSlotConstraint::EXPOSED_SLOTS_ENTITY_TYPE_ID) {
+      throw new UnprocessableEntityHttpException(\sprintf('Exposed slots are only allowed for the %s entity type.', ValidExposedSlotConstraint::EXPOSED_SLOTS_ENTITY_TYPE_ID));
+    }
     if ($content_template->getMode() !== ValidExposedSlotConstraint::EXPOSED_SLOTS_VIEW_MODE) {
       throw new UnprocessableEntityHttpException(\sprintf('Exposed slots are only allowed in the %s view mode.', ValidExposedSlotConstraint::EXPOSED_SLOTS_VIEW_MODE));
     }
@@ -122,7 +129,7 @@ final class ApiContentTemplateSlotFieldController extends ApiControllerBase {
     // The prefix keeps slot fields distinct from other fields.
     if (
       \strlen($field_name) > FieldStorageConfig::NAME_MAX_LENGTH
-      || !\str_starts_with($field_name, self::FIELD_NAME_PREFIX)
+      || !\str_starts_with($field_name, ValidExposedSlotConstraint::SLOT_FIELD_NAME_PREFIX)
       || \preg_match('/^[a-z][a-z0-9_]*[a-z0-9]$/', $field_name) !== 1
     ) {
       throw new BadRequestHttpException(\sprintf('"%s" is not a valid slot field machine name.', $field_name));
@@ -166,16 +173,9 @@ final class ApiContentTemplateSlotFieldController extends ApiControllerBase {
       'bundle' => $bundle,
       'label' => $label,
     ]);
-    // Mirror canvas_page's symmetric translation for per-entity slot content:
-    // tree columns synchronized across translations, inputs translatable per
-    // language. Only meaningful when content_translation is installed; if it
-    // is installed later, ContentTranslationHooks::modulesInstalled() sets it.
-    // A field config is translatable by default, so only `translation_sync` is
-    // set.
-    // @see \Drupal\Core\Field\FieldConfigBase::$translatable
-    if ($this->moduleHandler->moduleExists('content_translation')) {
-      ComponentTreeFieldSymmetricalTranslationSynchronizer::setSymmetricalSlotFieldTranslation($field_config);
-    }
+    // If content_translation is installed, saving a slot field forces
+    // symmetric translation on it.
+    // @see \Drupal\canvas\Hook\ContentTranslationHooks::fieldConfigPresave()
     // Saving the field config also clears the field definitions and field map.
     // @see \Drupal\Core\Field\FieldConfigBase::postSave()
     try {

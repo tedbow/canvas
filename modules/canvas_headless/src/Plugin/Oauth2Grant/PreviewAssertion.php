@@ -6,6 +6,7 @@ namespace Drupal\canvas_headless\Plugin\Oauth2Grant;
 
 use Drupal\canvas_headless\Grant\PreviewAssertionGrant;
 use Drupal\canvas_headless\PreviewAssertionFactory;
+use Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber;
 use Drupal\consumers\Entity\ConsumerInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -77,14 +78,12 @@ final class PreviewAssertion extends Oauth2GrantBase implements ContainerFactory
     $issuer = (string) $this->configFactory->get('system.site')->get('uuid');
     \assert($public_key_path !== '' && $audience !== '' && $issuer !== '');
 
-    /** @var \Drupal\user\UserStorageInterface $user_storage */
-    $user_storage = $this->entityTypeManager->getStorage('user');
-
     return new PreviewAssertionGrant(
       $this->keyValueExpirable->get('canvas_headless_used_assertions'),
       $this->keyValueExpirable->get('canvas_headless_session_challenges'),
+      $this->keyValueExpirable->get(ContentApiWorkspaceSubscriber::COLLECTION),
       $this->lock,
-      $user_storage,
+      $this->entityTypeManager,
       $public_key_path,
       $audience,
       $issuer,

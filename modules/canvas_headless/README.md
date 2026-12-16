@@ -22,14 +22,43 @@ hooks, and configuration may change without a deprecation path.
 
 1. Install the module. It provisions the OAuth consumer and scope it needs; there is nothing to create manually.
 2. Grant `administer canvas headless frontends` to the roles that may manage the site-wide frontend list.
-3. Grant `access canvas headless preview` to the editorial roles that should preview through a frontend app. The
-   permission lets its holders mint preview credentials for themselves.
-4. Open **Headless frontends** in Canvas, and add the frontend app URL, such as `http://localhost:3000`.
+3. Grant `access canvas headless preview` to the editorial roles that should preview drafts through a frontend app,
+   such as content editors. The permission lets its holders mint preview credentials for themselves.
+4. Grant `view own workspace` or `view any workspace` to the roles from step 3 that preview named workspaces. Roles
+   with `administer workspaces` preview as if they had `view any workspace`. Previews of the "Canvas drafts" (`canvas_default`) workspace need no workspace permission. See
+   [Workspace previews](#workspace-previews).
+5. Open **Headless frontends** in Canvas, and add the frontend app URL, such as `http://localhost:3000`.
 
 Opening an entity in the Canvas editor then loads the first frontend in the list with an active draft session.
 
+To manage frontend URLs from the command line, enable `canvas_oauth` and follow the
+[CLI frontend management guide](../../packages/cli/README.md#headless-frontend-management).
+Registering a URL does not synchronize its components. For users with both permissions listed above, the Canvas editor synchronizes
+the active frontend when the frontend selector loads and when the user switches to another frontend.
+
+On a site updating Canvas from 1.x, run the database updates first. They enable Workspaces, which Canvas stages drafts
+in.
+
 In cloned environments, regenerate the Simple OAuth keypair per environment; with shared keys, preview credentials
 minted on one clone would redeem on another.
+
+## Workspace previews
+
+Canvas stages drafts in workspaces. A preview renders the workspace the editor works in: an assertion minted in a
+named workspace names it, and the content endpoint and the entity endpoint activate that workspace for every request
+made with the resulting token. Outside a named workspace, Canvas editor previews render published content with the
+Canvas drafts.
+
+Previewing a named workspace needs `view own workspace`, `view any workspace`, or `administer workspaces` on one of the
+editor's roles. Without one, the content endpoint and the entity endpoint answer `403 (Forbidden)`, and the SDK's
+`fetchPage()` and `fetchEntity()` return `null`. The same happens when the workspace is deleted or view access is
+revoked while a preview is open. Previews of the Canvas drafts need no workspace permission. Workspace access a module
+grants only through `hook_workspace_access()` reaches previews only if the hook grants it to the preview token's
+account too.
+
+Minting requires the `X-Canvas-Workspace` header, and standalone renewal carries the workspace in its URL. When the
+editor's session has moved to another workspace, both answer 409 and the preview stops renewing until it is opened
+again.
 
 ## Canonical route previews
 
@@ -45,8 +74,10 @@ Drupal's normal rendering.
 
 Previews render saved content, templates, and page variants with the current
 user's permissions. A canonical route renders the saved default revision,
-without Canvas auto-saves. Drupal's toolbar, administration navigation, and
-status messages remain visible around the iframe.
+without Canvas auto-saves. These pages run in the session's named workspace, or
+in Live, never in the Canvas drafts, and the preview mints in the same
+workspace. Drupal's toolbar, administration navigation, and status messages
+remain visible around the iframe.
 
 The iframe replaces Drupal's rendered entity, including controls that modules
 render as part of it, such as Content Moderation's state form. Change the
@@ -94,8 +125,8 @@ Build browser assets with `npm run packages:build` from the repository root.
 ## Declaring preview-safe permissions
 
 A preview token carries the editor's own permissions, capped to those declared safe for a read-only preview. The
-module's baseline covers core content viewing; if your module defines view permissions that draft previews need,
-declare them:
+module's baseline covers core content and workspace viewing; if your module defines view permissions that draft previews
+need, declare them:
 
 ```php
 function my_module_canvas_headless_safe_permissions(): array {
@@ -137,6 +168,20 @@ when minting an assertion and 404 from the content endpoint.
 
 As with coupled previews, interface and content negotiation are expected to agree.
 Cross-domain language negotiation is not supported for this internal preview hint.
+
+### Pattern previews
+
+Patterns are config entities without a canonical URL. Their editor preview
+enters the frontend at `/?_canvas_pattern={id}`, as page variants enter at
+`/?_canvas_pageVariant={id}`. With a preview-scoped token, the content
+endpoint's `pattern` query parameter replaces the routed content with that
+pattern's component tree. It renders the pattern's auto-save unless
+`excludeAutoSave` is `true`. Library thumbnails exclude auto-saves to render the
+saved pattern, which is what inserting it copies. The token's user needs view
+access to the pattern.
+
+In headless mode the Library lists only patterns built entirely from the active
+frontend's components.
 
 ## Canvas entity endpoint
 
@@ -220,6 +265,7 @@ This example requests French, but renders English because the French translation
   "context": {
     "page": {...},
     "site": {...},
+    "workspace": null,
     "translations": {
       "strings": {
         "": {
@@ -239,7 +285,8 @@ roots in its `children` field. Routes Canvas does not manage use `content: null`
 include the same component translations. `context.translations` holds the interface
 translations of the strings that the rendered code components translate, in the request's interface language, keyed
 by translation context (an empty string when none) and source string. It is absent when none of them is translated,
-and includes `pluralFormula` when a plural string is translated and a formula is available.
+and includes `pluralFormula` when a plural string is translated and a formula is available. `context.workspace` names
+the workspace the response rendered in, or is `null` when no named workspace was active.
 
 `head` is compatible with the [Unhead](https://unhead.unjs.io/) package. It always contains `title` and may also
 contain `meta`, `link`, and `script`. Canonical links are omitted because the frontend owns its public URLs.
@@ -289,10 +336,21 @@ Errors use RFC 9457 Problem Details and the `application/problem+json` media typ
 
 ## Known limitations
 
-- Canonical routes render the default revision. Use revision or latest-version
-  paths with `fetchPage()` to render a published entity's forward revision.
+- Canonical routes render the default revision. Outside a workspace, latest-version routes do too, since pending
+  revisions are visible only inside the workspace that tracks them. Use revision paths with `fetchPage()` to render a
+  published entity's forward revision.
+- Previewing a named workspace needs a workspace view permission. Without one, the content endpoint and the entity
+  endpoint answer `403 (Forbidden)`.
+- Core's `bypass entity access own workspace` permission does not apply to previews. An editor who can view an entity
+  in their own workspace only through that permission cannot preview it.
+- Inside a workspace, previews render staged content, which may not pass validation yet. Frontends must tolerate
+  invalid field values.
+- A preview whose editor session has moved to another workspace stops renewing; open it again from a Canvas tab
+  loaded in that workspace, or reload the entity page.
 - Core JSON:API filtered collections exclude unpublished content regardless of permissions; the example app avoids
   filtered collection queries for draft content.
+- JSON:API requests made with a preview token run outside the preview's workspace, so Code Components that fetch
+  through JSON:API do not show its drafts. Only the content endpoint and the entity endpoint render the workspace.
 - Content gated by a view permission not declared preview-safe is invisible in previews until the owning module
   declares it.
 - Editors need view access to the entity they preview, not only edit access; without it the preview fails to start.
@@ -308,6 +366,11 @@ Errors use RFC 9457 Problem Details and the `application/problem+json` media typ
   ADRs [0014](../../docs/adr/0014-headless-draft-preview-user-bound-tokens-via-jwt-assertion-grant.md) (user-bound
   tokens via the assertion grant),
   [0015](../../docs/adr/0015-headless-draft-preview-session-renewal-re-anchored-in-drupal-session.md) (session
-  renewal), and
+  renewal),
   [0016](../../docs/adr/0016-headless-draft-preview-embedded-draft-state-in-partitioned-cookies.md) (embedded
-  cookie transport, including the full browser matrix).
+  cookie transport, including the full browser matrix),
+  [0018](../../docs/adr/0018-use-a-canvas-owned-endpoint-for-routed-headless-content.md) (the Canvas content
+  endpoint),
+  [0022](../../docs/adr/0022-stage-canvas-drafts-in-workspaces-the-workspace-is-the-unit-of-publish.md) (staging
+  drafts in workspaces), and
+  [0025](../../docs/adr/0025-headless-draft-previews-follow-the-editors-workspace.md) (workspace previews).

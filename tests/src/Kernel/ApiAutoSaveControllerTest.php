@@ -133,7 +133,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     self::assertInstanceOf(UserInterface::class, $account1);
 
     $account2 = $this->createUser($permissions);
-    self::assertInstanceOf(AccountInterface::class, $account2);
     $this->setCurrentUser($account1);
 
     // Update the page title.
@@ -374,7 +373,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     ];
 
     $account = $this->createUser($permissions);
-    self::assertInstanceOf(AccountInterface::class, $account);
     $this->setCurrentUser($account);
 
     $page = Page::create([
@@ -716,7 +714,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $staged_set_homepage->save();
 
     $user = $this->createUser($permissions);
-    \assert($user instanceof AccountInterface);
     $this->setCurrentUser($user);
 
     $request = Request::create(Url::fromRoute('canvas.api.auto-save.get')->toString());
@@ -1357,7 +1354,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     self::assertArrayHasKey(\sprintf('%s:%s:global', AutoSaveWorkspace::ID, AssetLibrary::ENTITY_TYPE_ID), $auto_save_data);
 
     $account = $this->createUser([]);
-    \assert($account instanceof AccountInterface);
     $this->setCurrentUser($account);
     $url = Url::fromRoute('canvas.api.auto-save.delete', [
       'entity_type' => 'node',
@@ -1383,7 +1379,6 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     // update access discarding requires. AssetLibrary::ADMIN_PERMISSION grants
     // both on the global asset library.
     $account = $this->createUser([AutoSaveManager::PUBLISH_PERMISSION, 'access content', 'edit any article content', AssetLibrary::ADMIN_PERMISSION]);
-    \assert($account instanceof AccountInterface);
     $this->setCurrentUser($account);
     $request = Request::create($url->toString(), 'DELETE', server: ['CONTENT_TYPE' => 'application/json']);
     $session_configuration = $this->container->get(SessionConfigurationInterface::class)->getOptions($request);
@@ -1982,12 +1977,12 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
       'bypass node access',
       'view any workspace',
     ]);
-    $create_page = function (string $workspace_header): Response {
+    $create_page = function (string $workspace_header, string $path): Response {
       $this->startNewRequest();
       $request = $this->sessionRequest('POST', Url::fromRoute('canvas.api.content.create', ['entity_type' => Page::ENTITY_TYPE_ID])->toString(), [
         'title' => 'New page',
         'status' => FALSE,
-        'path' => '/new-page',
+        'path' => $path,
         'components' => [],
       ]);
       $request->headers->set(WorkspaceRequestSubscriber::HEADER, $workspace_header);
@@ -2001,7 +1996,7 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $initial_page_count = $page_count();
 
     // Main needs no workspace permission: Canvas permissions govern it.
-    self::assertSame(Response::HTTP_CREATED, $create_page('live')->getStatusCode());
+    self::assertSame(Response::HTTP_CREATED, $create_page('live', '/new-page')->getStatusCode());
     self::assertSame($initial_page_count + 1, $page_count());
 
     // In someone else's workspace, a viewer can read, stage and discard.
@@ -2010,7 +2005,9 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $request = $this->sessionRequest('GET', Url::fromRoute('canvas.api.content.list', ['entity_type' => Page::ENTITY_TYPE_ID])->toString());
     $request->headers->set(WorkspaceRequestSubscriber::HEADER, 'campaign');
     self::assertSame(Response::HTTP_OK, $this->request($request)->getStatusCode());
-    self::assertSame(Response::HTTP_CREATED, $create_page('campaign')->getStatusCode());
+    // Path aliases are not workspace-aware, so the staged page needs its own
+    // alias: the one above is already stored for the Live page.
+    self::assertSame(Response::HTTP_CREATED, $create_page('campaign', '/new-page-campaign')->getStatusCode());
     self::assertSame($initial_page_count + 2, $page_count());
     self::assertNotEmpty($this->container->get(WorkspaceTrackerInterface::class)->getTrackedEntities('campaign', Page::ENTITY_TYPE_ID));
     $this->startNewRequest();
@@ -2386,6 +2383,8 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $autoSave = $this->container->get(AutoSaveManager::class);
     $entity_type_manager = $this->container->get(EntityTypeManagerInterface::class);
     $node_storage = $entity_type_manager->getStorage('node');
+    // A revision creation time well before the publish requests below.
+    $old_revision_timestamp = 1000;
 
     // Test Case 1: Published page with changes that will remain published.
     // This verifies that published pages can have changes published while
@@ -2394,10 +2393,13 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
       'type' => 'article',
       'title' => 'Published Article',
       'status' => TRUE,
+      'revision_timestamp' => $old_revision_timestamp,
     ]);
     self::assertSame(SAVED_NEW, $published_node->save());
     self::assertTrue($published_node->isPublished());
     $published_node_id = $published_node->id();
+    $published_node_base_revision_id = $published_node->getRevisionId();
+    self::assertNotNull($published_node_base_revision_id);
     self::assertNotNull($published_node_id);
     // Verify it's not a draft since it was published.
     self::assertFalse(AutoSaveManager::entityIsConsideredNew($published_node));
@@ -2420,6 +2422,14 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     \assert($published_node instanceof NodeInterface);
     self::assertTrue($published_node->isPublished());
     self::assertSame('Updated Published Article', $published_node->getTitle());
+    // Staging the edit created a new revision with a fresh creation time,
+    // which the workspace publish promotes verbatim. The revision must not
+    // inherit the creation time of the revision it was based on.
+    // @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::stampAutoSaveWorkspaceRevisionMetadata()
+    self::assertGreaterThan($old_revision_timestamp, $published_node->getRevisionCreationTime());
+    $base_revision = $node_storage->loadRevision($published_node_base_revision_id);
+    \assert($base_revision instanceof NodeInterface);
+    self::assertSame($old_revision_timestamp, (int) $base_revision->getRevisionCreationTime());
 
     // Test Case 2: Published page that will be unpublished.
     // This tests the ability to unpublish a published page by

@@ -6,17 +6,22 @@ namespace Drupal\Tests\canvas\Kernel\Config;
 
 use Drupal\canvas\Entity\Component;
 use Drupal\canvas\Entity\ComponentInterface;
+use Drupal\canvas\Entity\Folder;
 use Drupal\canvas\Entity\JavaScriptComponent;
 use Drupal\canvas\Entity\VersionedConfigEntityInterface;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\JsComponent;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ConfigInstallerInterface;
+use Drupal\Core\Config\FileStorage;
 use Drupal\Core\Config\StorageCacheInterface;
 use Drupal\Core\Entity\EntityListBuilderInterface;
 use Drupal\Core\Entity\EntityStorageException;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Recipe\Recipe;
+use Drupal\Core\Recipe\RecipeRunner;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\FunctionalTests\Core\Recipe\RecipeTestTrait;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use Drupal\Tests\canvas\Traits\GenerateComponentConfigTrait;
 use PHPUnit\Framework\Attributes\Group;
@@ -31,6 +36,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 class ComponentTest extends CanvasKernelTestBase {
 
   use GenerateComponentConfigTrait;
+  use RecipeTestTrait;
 
   /**
    * {@inheritdoc}
@@ -45,6 +51,8 @@ class ComponentTest extends CanvasKernelTestBase {
     // the media_library module gets installed.
     // @see core/profiles/standard/config/optional/media.type.image.yml
     $this->enableModules(['field', 'file', 'image', 'media']);
+    // Drupal 12 needs the entity schema before field storages are created.
+    $this->installEntitySchema('media');
     $this->generateComponentConfig();
     $this->setInstallProfile('standard');
     $this->container->get(ConfigInstallerInterface::class)->installOptionalConfig();
@@ -255,6 +263,117 @@ class ComponentTest extends CanvasKernelTestBase {
   }
 
   /**
+   * Tests that importing a new Component does not auto-create Folder config.
+   *
+   * Mirrors a real deployment: in the source environment, a Component was moved
+   * out of its default Folder into a custom one. The imported configuration is
+   * the source of truth for Folders, so creating the Component during the
+   * import must not also place it in its default Folder.
+   *
+   * @see \Drupal\canvas\Entity\Component::postSave()
+   */
+  public function testConfigImportOfNewComponentDoesNotAutoCreateFolders(): void {
+    // Create an enabled code component: this auto-generates a corresponding
+    // Component config entity, which gets placed in its default Folder.
+    // @see \Drupal\canvas\EntityHandlers\JavascriptComponentStorage::doPostSave()
+    $js_component_id = $this->randomMachineName();
+    JavaScriptComponent::create([
+      'machineName' => $js_component_id,
+      'name' => $this->getRandomGenerator()->sentences(3),
+      'status' => TRUE,
+      'props' => [],
+      'required' => [],
+      'slots' => [],
+      'js' => [
+        'original' => 'console.log("hey");',
+        'compiled' => 'console.log("hey");',
+      ],
+      'css' => [
+        'original' => '',
+        'compiled' => '',
+      ],
+      'dataDependencies' => [],
+    ])->save();
+    $component_id = JsComponent::componentIdFromJavascriptComponentId($js_component_id);
+    $component = Component::load($component_id);
+    \assert($component instanceof Component);
+    $default_folder_name = $component->getComponentSource()->determineDefaultFolder();
+    $default_folder = Folder::loadByNameAndConfigEntityTypeId($default_folder_name, Component::ENTITY_TYPE_ID);
+    \assert($default_folder instanceof Folder);
+    self::assertContains($component_id, $default_folder->get('items'));
+
+    // Move the Component into a custom Folder, then export that state: sync
+    // storage is now what would be deployed.
+    $default_folder->removeItem($component_id)->save();
+    $custom_folder = Folder::create([
+      'name' => 'Marketing',
+      'weight' => 0,
+      'status' => TRUE,
+      'configEntityTypeId' => Component::ENTITY_TYPE_ID,
+      'items' => [$component_id],
+    ]);
+    $custom_folder->save();
+    $this->copyConfig(
+      $this->container->get(StorageCacheInterface::class),
+      $this->container->get('config.storage.sync'),
+    );
+
+    // The target environment does not have the Component nor the custom Folder.
+    $component->delete();
+    $custom_folder->delete();
+
+    $importer = $this->configImporter();
+    $importer->import();
+    self::assertSame([], \array_map(strval(...), $importer->getErrors()));
+
+    self::assertInstanceOf(Component::class, Component::load($component_id));
+    self::assertSame($custom_folder->id(), Folder::loadByItemAndConfigEntityTypeId($component_id, Component::ENTITY_TYPE_ID)?->id());
+    $default_folder = Folder::loadByNameAndConfigEntityTypeId($default_folder_name, Component::ENTITY_TYPE_ID);
+    \assert($default_folder instanceof Folder);
+    self::assertNotContains($component_id, $default_folder->get('items'));
+    // No config drift: the active configuration now matches sync exactly.
+    self::assertFalse($this->configImporter()->getStorageComparer()->hasChanges());
+  }
+
+  /**
+   * Tests that a recipe-provided Component stays in its recipe-provided Folder.
+   *
+   * @see \Drupal\canvas\Entity\Component::postSave()
+   */
+  public function testRecipeProvidedComponentDoesNotAutoCreateFolders(): void {
+    $component_id = 'sdc.canvas_test_sdc.druplicon';
+    $component = Component::load($component_id);
+    \assert($component instanceof Component);
+    $default_folder = Folder::loadByItemAndConfigEntityTypeId($component_id, Component::ENTITY_TYPE_ID);
+    \assert($default_folder instanceof Folder);
+
+    // Move the Component into a custom Folder, and create a recipe that
+    // provides both.
+    $default_folder->removeItem($component_id)->save();
+    $custom_folder = Folder::create([
+      'name' => 'Marketing',
+      'configEntityTypeId' => Component::ENTITY_TYPE_ID,
+      'items' => [$component_id],
+    ]);
+    $custom_folder->save();
+    $recipe_path = $this->createRecipe(['name' => 'Component in custom Folder'])->path;
+    $recipe_config = new FileStorage($recipe_path . '/config');
+    foreach ([$component, $custom_folder] as $entity) {
+      $recipe_config->write($entity->getConfigDependencyName(), $this->config($entity->getConfigDependencyName())->getRawData());
+    }
+
+    // The site the recipe is applied to has neither.
+    $component->delete();
+    $custom_folder->delete();
+
+    RecipeRunner::processRecipe(Recipe::createFromDirectory($recipe_path));
+
+    self::assertInstanceOf(Component::class, Component::load($component_id));
+    // This throws an exception if the Component is in multiple Folders.
+    self::assertSame($custom_folder->id(), Folder::loadByItemAndConfigEntityTypeId($component_id, Component::ENTITY_TYPE_ID)?->id());
+  }
+
+  /**
    * Tests the active version invariant still holds while syncing.
    *
    * The loaded version is only realigned when the imported record assigns a new
@@ -406,7 +525,9 @@ class ComponentTest extends CanvasKernelTestBase {
     self::assertFalse($reloaded->status());
 
     // The admin UI does not offer to enable it, and the route denies access.
-    $admin = $this->createMock(AccountInterface::class);
+    $admin = $this->createStub(AccountInterface::class);
+    // The access cache uses the account ID as an array key.
+    $admin->method('id')->willReturn(1);
     $admin->method('hasPermission')->willReturn(TRUE);
     self::assertFalse($reloaded->access('enable', $admin));
     $list_builder = $this->container->get(EntityTypeManagerInterface::class)->getListBuilder(Component::ENTITY_TYPE_ID);

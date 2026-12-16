@@ -22,7 +22,6 @@ use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\Core\Language\LanguageInterface;
 use Drupal\Core\Url;
 use Drupal\user\Entity\Role;
-use Drupal\user\UserInterface;
 use Drupal\workspaces\Entity\Workspace;
 use GuzzleHttp\RequestOptions;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -337,7 +336,6 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
 
     // Authenticated, authorized: 200.
     $user = $this->createUser([Page::EDIT_PERMISSION], 'administer_canvas_page_user');
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     // We have a cache tag for page 2 as it's the homepage, set in system.site
     // config.
@@ -429,7 +427,7 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
     // Test searching by query parameter — search returns {data: [...]} without meta/links.
     $search_url = Url::fromUri('base:/canvas/api/v0/content/canvas_page', ['query' => ['search' => 'Page 1']]);
     // Because page 2 isn't in these results, we don't get its cache tag.
-    $expected_tags_without_page_2 = \array_diff($expected_tags, ['canvas_page:2']);
+    $expected_tags_without_page_2 = \array_values(\array_diff($expected_tags, ['canvas_page:2']));
     // Confirm that the cache is not hit when a different request is made with query parameter.
     $search_body = $this->assertExpectedResponse('GET', $search_url, [], 200, ['languages:' . LanguageInterface::TYPE_CONTENT, 'url.query_args:search', 'user.permissions'], $expected_tags_without_page_2, 'UNCACHEABLE (request policy)', 'MISS');
     \assert(\is_array($search_body));
@@ -530,7 +528,6 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
 
   public function testListPagination(): void {
     $user = $this->createUser([Page::EDIT_PERMISSION], 'list_canvas_page_user');
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
 
     $list_cache_contexts = ['url.query_args:page', 'url.query_args:search', 'user.permissions'];
@@ -605,7 +602,6 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
     \Drupal::keyValue('canvas_test_access')->set('cache_tags', $extraCacheTags);
 
     $user = $this->createUser($permissions);
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     // We have a cache tag for page 2 as it's the homepage, set in system.site
     // config.
@@ -709,7 +705,6 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
 
     // Authenticated, authorized: 200.
     $user = $this->createUser([Page::EDIT_PERMISSION, Page::DELETE_PERMISSION], 'administer_canvas_page_user');
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
     $body = $this->assertExpectedResponse('GET', $url, [], 200, ['url.query_args:page', 'url.query_args:search', 'user.permissions'], [AutoSaveManager::CACHE_TAG, 'config:system.site', 'http_response', 'canvas_page:2', 'canvas_page_list'], 'UNCACHEABLE (request policy)', 'MISS');
     \assert(\is_array($body));
@@ -1170,7 +1165,6 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
     $url = Url::fromUri('base:/canvas/api/v0/content/canvas_page');
 
     $user = $this->createUser([Page::EDIT_PERMISSION], 'edit_canvas_page_user');
-    \assert($user instanceof UserInterface);
     $this->drupalLogin($user);
 
     $list_cache_contexts = ['url.query_args:page', 'url.query_args:search', 'user.permissions'];
@@ -1238,6 +1232,14 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
     $this->assertFalse($data_by_id[1]['status'], 'Page should show auto-saved unpublished status.');
   }
 
+  /**
+   * Asserts the responses to requests without CSRF token and without permission.
+   *
+   * @param \Drupal\Core\Url $url
+   *   The URL to request.
+   * @param 'GET'|'POST'|'DELETE'|'PATCH' $method
+   *   The HTTP method.
+   */
   private function assertAuthenticationAndAuthorization(Url $url, string $method): void {
     $request_options = [
       RequestOptions::HEADERS => [
@@ -1245,11 +1247,20 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
       ],
     ];
 
-    // Authenticated but unauthorized: 403 due to missing CSRF token.
-    $user = $this->createUser([]);
-    \assert($user instanceof UserInterface);
-    $this->drupalLogin($user);
+    // Authenticated and authorized: 403 due to missing CSRF token. This user
+    // has the permission, so that the CSRF check is the only access check that
+    // denies access: since Drupal 11.5, the message is that of the first access
+    // check that denies access.
+    // @see https://www.drupal.org/i/3626740
     if ($method !== 'GET') {
+      $authorized_user = $this->createUser([
+        match ($method) {
+          'POST' => Page::CREATE_PERMISSION,
+          'DELETE' => Page::DELETE_PERMISSION,
+          'PATCH' => Page::EDIT_PERMISSION,
+        },
+      ]);
+      $this->drupalLogin($authorized_user);
       $response = $this->makeApiRequest($method, $url, $request_options);
       $this->assertSame(403, $response->getStatusCode());
       $this->assertSame(
@@ -1259,6 +1270,8 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
     }
 
     // Authenticated but unauthorized: 403 due to missing permission.
+    $user = $this->createUser([]);
+    $this->drupalLogin($user);
     $request_options['headers']['X-CSRF-Token'] = $this->drupalGet('session/token');
     $response = $this->makeApiRequest($method, $url, $request_options);
     $this->assertSame(403, $response->getStatusCode());
@@ -1279,7 +1292,6 @@ final class CanvasContentEntityHttpApiTest extends HttpApiTestBase {
     // Canvas UI access is not enough to list Canvas pages.
     if ($method === 'GET') {
       $user = $this->createUser(['administer content templates']);
-      \assert($user instanceof UserInterface);
       $this->drupalLogin($user);
       $response = $this->makeApiRequest($method, $url, $request_options);
       $this->assertSame(403, $response->getStatusCode());

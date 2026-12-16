@@ -17,10 +17,15 @@ import { parsePreviewRequest, withPreviewContext } from '../preview-context';
 import { getSessionToken } from '../token';
 
 import type { DraftData } from '../draft-data';
-import type { Page, PageRedirect, PageResult } from '../page';
+import type { CanvasContext, Page, PageRedirect, PageResult } from '../page';
 import type { PreviewContext } from '../preview-context';
 
-type ContentApiPage = Omit<Page, 'isPreview'>;
+type ContentApiPage = Omit<
+  Page,
+  'isPreview' | 'renderedWorkspace' | 'workspaceMismatch'
+> & {
+  context?: CanvasContext & { workspace?: unknown };
+};
 
 /**
  * Fetches a page by its Drupal request URI (e.g. `/node/4?view=full`).
@@ -45,11 +50,19 @@ export async function fetchPage(
     baseUrl: string;
     draftData?: DraftData | null;
     componentPreviewId?: string;
+    /** A saved pattern to render as a library preview. */
+    patternPreviewId?: string;
     previewContext?: PreviewContext;
     fetchImpl?: typeof fetch;
   },
 ): Promise<PageResult | null> {
-  const { baseUrl, draftData, componentPreviewId, fetchImpl = fetch } = options;
+  const {
+    baseUrl,
+    draftData,
+    componentPreviewId,
+    patternPreviewId,
+    fetchImpl = fetch,
+  } = options;
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -76,15 +89,28 @@ export async function fetchPage(
     options.previewContext === undefined
       ? previewRequest
       : parsePreviewRequest(withPreviewContext('/', options.previewContext));
-  // A component-library preview has no page template or content view mode.
-  const context: PreviewContext = componentPreviewId
-    ? { language: requestContext.language }
-    : requestContext;
+  // A library preview has no page template or content view mode. A pattern
+  // preview shows the saved pattern, which is what inserting it copies.
+  let context: PreviewContext = requestContext;
+  if (componentPreviewId) {
+    context = { language: requestContext.language };
+  } else if (patternPreviewId) {
+    context = {
+      language: requestContext.language,
+      pattern: patternPreviewId,
+      excludeAutoSave: true,
+    };
+  }
   if (liveDraft) {
     if (context.excludeAutoSave) {
       url.searchParams.set('excludeAutoSave', 'true');
     }
-    for (const key of ['language', 'viewMode', 'pageVariant'] as const) {
+    for (const key of [
+      'language',
+      'viewMode',
+      'pageVariant',
+      'pattern',
+    ] as const) {
       if (context[key]) {
         url.searchParams.set(key, context[key]);
       }
@@ -116,9 +142,25 @@ export async function fetchPage(
   // Sites running a Canvas version that predates the context API answer
   // without `context`; components then see missing context rather than
   // fabricated values.
+  const responseContext = raw.context ?? { page: null, site: null };
+  // The workspace Drupal rendered, when it reported one. Drupal refuses a
+  // workspace it can't activate with 403, which returned null above. A
+  // response rendered without the session's workspace reports null here.
+  const renderedWorkspace =
+    typeof responseContext.workspace === 'string'
+      ? responseContext.workspace
+      : null;
+  const workspaceMismatch =
+    liveDraft &&
+    draftData?.workspace !== undefined &&
+    renderedWorkspace !== draftData.workspace;
   return {
     ...raw,
-    context: raw.context ?? { page: null, site: null },
+    context: responseContext,
     isPreview: liveDraft && raw.route.managedByCanvas,
+    // Only surfaced when the content API reported a workspace (or a workspace
+    // preview rendered without it), so other responses are unchanged.
+    ...(renderedWorkspace !== null ? { renderedWorkspace } : {}),
+    ...(workspaceMismatch ? { workspaceMismatch: true } : {}),
   };
 }

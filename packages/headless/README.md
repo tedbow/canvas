@@ -93,17 +93,25 @@ empty for headless frontends. Pass it to the React renderer
 `CanvasContextProvider`. Sites running an older Canvas module answer without
 context; the SDK then reports `null` page and site context.
 
+A preview of a named Drupal workspace renders that workspace's drafts.
+`page.renderedWorkspace` names the workspace Drupal rendered. When the editor
+lost view access to the workspace or it was deleted, Drupal answers
+`403 (Forbidden)` and `fetchPage()` returns `null`. When the preview session
+names a workspace and Drupal rendered another one, or none,
+`page.workspaceMismatch` is `true`, so the app can tell the editor the preview
+does not show the workspace they are editing.
+
 When Drupal resolves a configured redirect, `fetchPage()` returns `PageRedirect`
 instead of `Page`. It contains `redirect.url`, `redirect.external`, and Drupal's
 configured `redirect.statusCode`. Handle it before reading page fields using the
 framework's redirect primitive.
 
-Preview context (`language`, `viewMode`, `pageVariant`, and `excludeAutoSave`)
-travels with each request URL. `fetchPage()` reads it through the framework
-adapter and applies it only with a live draft session. Settings in the supplied
-path override the current request's settings. An explicit context argument, for
-example `server.fetchPage(path, { viewMode: 'teaser' })`, replaces all
-URL-derived settings; pass `{}` to clear them.
+Preview context (`language`, `viewMode`, `pageVariant`, `pattern`, and
+`excludeAutoSave`) travels with each request URL. `fetchPage()` reads it through
+the framework adapter and applies it only with a live draft session. Settings in
+the supplied path override the current request's settings. An explicit context
+argument, for example `server.fetchPage(path, { viewMode: 'teaser' })`, replaces
+all URL-derived settings; pass `{}` to clear them.
 
 Use `withPreviewContext(path, context)` to replace a URL's preview settings and
 `parsePreviewRequest(path)` to read them and obtain the cleaned `requestUri`.
@@ -111,6 +119,21 @@ Both preserve unrelated query parameters and fragments.
 
 Draft previews include Canvas auto-saves by default. Set `excludeAutoSave: true`
 in the context to use stored content.
+
+The pattern editor previews a pattern on its own: Drupal signs an entry path of
+`/?_canvas_pattern={id}`, and `fetchPage()` renders that pattern's auto-save in
+place of the route's content. Library thumbnails use the framework adapter's
+component-preview route. `server.fetchComponentPreview(id)` renders one
+component with its default values. `server.fetchPatternPreview(id)` renders one
+saved pattern, which is what inserting the pattern copies. Both keep only the
+request's preview language.
+
+Page template and pattern previews are detached: the edited page template or
+pattern replaces the content of every `fetchPage()` call during that request,
+because each call inherits `pageVariant` or `pattern` from the request URL. An
+app that renders its own page shell from a second `fetchPage()` call must skip
+that shell in these previews and render the previewed content on its own. Read
+the request's context with `parsePreviewRequest()` to detect them.
 
 `page.route.negotiatedLanguage` identifies the negotiated content language.
 `page.route.translations` lists every enabled language as
@@ -184,6 +207,10 @@ state-changing requests that do not carry a same-origin `Sec-Fetch-Site` or
 
 Preview tokens carry the editor's permissions capped by the view-only ceiling of
 ADR 14, and Drupal authorizes every operation; the proxy grants nothing.
+
+A preview's Drupal workspace applies to `fetchPage()` and `fetchEntity()` only.
+JSON:API requests, through the proxy or the draft client, run outside the
+workspace, so components that fetch through JSON:API do not see its drafts.
 
 The SDK's server integration prepares the nonsecret runtime configuration the
 browser client is created from — `DraftServer.getJsonApiRuntimeConfig()` —

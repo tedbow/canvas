@@ -69,6 +69,8 @@ export interface DrupalSettings {
     componentSelectionUtils: PropsValues;
     navUtils: PropsValues;
     canvasModulePath: string;
+    // Drupal URL of the built code editor preview script, including its content hash.
+    codeEditorPreviewUrl: string;
     selectedComponent: string;
     devMode: boolean;
     // @todo Remove the use of 'canvas_dev_cd' flag in https://git.drupalcode.org/project/canvas/-/work_items/3591732
@@ -81,8 +83,10 @@ export interface DrupalSettings {
     pageExtensions: PageExtension[];
     // ⚠️ This is highly experimental and *will* be refactored.
     aiExtensionAvailable: boolean;
-    // Set by the canvas_dev_ai module's hook_js_settings_alter() to route the AI chat to the mock dev endpoint; absent otherwise.
+    // Set by the canvas_dev_ai module's hook_js_settings_alter() to turn on AI chat features still in development; absent otherwise.
     aiDevMode?: boolean;
+    // Set by the canvas_ai_legacy module's hook_js_settings_alter() to render the legacy AI chat; absent otherwise.
+    aiLegacyMode?: boolean;
     // Tools the AI chat's Tools dropdown can offer. Absent or empty hides the dropdown trigger.
     ai?: {
       tools: AiTool[];

@@ -92,6 +92,14 @@ class PreviewSafePermissionsTest extends CanvasKernelTestBase {
     $this->assertContains('edit canvas_page', $permissions);
     $this->assertContains('delete canvas_page', $permissions);
 
+    // Workspace viewing, so the token account passes core's view check when
+    // a render switches back into the preview workspace. Managing workspaces
+    // stays out.
+    // @see \Drupal\workspaces\WorkspaceManager::executeInWorkspace()
+    $this->assertContains('view own workspace', $permissions);
+    $this->assertContains('view any workspace', $permissions);
+    $this->assertNotContains('administer workspaces', $permissions);
+
     // The preview permission itself stays out of the ceiling: a preview
     // token never needs it, and minting is cookie-session-only anyway.
     $this->assertNotContains('access canvas headless preview', $permissions);

@@ -6,11 +6,11 @@ namespace Drupal\canvas_headless\Grant;
 
 use Drupal\canvas_headless\PreviewAssertionFactory;
 use Drupal\canvas_headless\PreviewUrlGeneratorInterface;
+use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\KeyValueStore\KeyValueStoreExpirableInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\simple_oauth\Entities\ScopeEntity;
 use Drupal\user\UserInterface;
-use Drupal\user\UserStorageInterface;
 use Lcobucci\JWT\Encoding\JoseEncoder;
 use Lcobucci\JWT\Signer\Key\InMemory;
 use Lcobucci\JWT\Signer\Rsa\Sha256;
@@ -76,6 +76,11 @@ use Psr\Http\Message\ServerRequestInterface;
  *   permission: minting checks it, redemption re-checks it, so revoking
  *   the permission takes effect immediately instead of after the
  *   assertion's remaining lifetime.
+ * - an optional "workspace" claim names the workspace the assertion was
+ *   issued in. The subject's view access to it is re-checked, and it is
+ *   stored keyed by the issued token so the content API can activate it per
+ *   request. The claim is signed, but the re-check keeps it from outliving
+ *   the access it asserted.
  *
  * Only once all of that holds and the token exists is the proven challenge
  * spent and its successor registered. Any failure in between leaves the
@@ -154,8 +159,9 @@ class PreviewAssertionGrant extends AbstractGrant {
   public function __construct(
     private readonly KeyValueStoreExpirableInterface $usedAssertions,
     private readonly KeyValueStoreExpirableInterface $sessionChallenges,
+    private readonly KeyValueStoreExpirableInterface $previewWorkspaces,
     private readonly LockBackendInterface $lock,
-    private readonly UserStorageInterface $userStorage,
+    private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly string $publicKeyPath,
     private readonly string $audience,
     private readonly string $expectedIssuer,
@@ -202,7 +208,7 @@ class PreviewAssertionGrant extends AbstractGrant {
     try {
       $this->consumeAssertion($assertion);
 
-      $user = $this->userStorage->load((int) $assertion->claims()->get(RegisteredClaims::SUBJECT));
+      $user = $this->entityTypeManager->getStorage('user')->load((int) $assertion->claims()->get(RegisteredClaims::SUBJECT));
       if (!$user instanceof UserInterface || $user->isBlocked()) {
         throw OAuthServerException::invalidGrant('The asserted user is unknown or inactive.');
       }
@@ -227,7 +233,26 @@ class PreviewAssertionGrant extends AbstractGrant {
       // a malformed registration cannot leave the session unable to renew.
       $next_challenge = $this->validateNextSessionChallenge($request);
 
+      // The workspace the assertion was issued in, stored for the content
+      // API's per-request activation. The claim is signed; re-checking the
+      // subject's view access here keeps the claim from outliving the access
+      // it asserted, the same re-check the user and permission get. The check
+      // runs before the access token is issued, so a refusal stores no token.
+      $workspace = NULL;
+      $workspace_id = $assertion->claims()->get(PreviewAssertionFactory::WORKSPACE_CLAIM, NULL);
+      if (\is_string($workspace_id) && $workspace_id !== '') {
+        $workspace = $this->entityTypeManager->getStorage('workspace')->load($workspace_id);
+        if ($workspace === NULL || !$workspace->access('view', $user)) {
+          throw OAuthServerException::invalidGrant('The asserted workspace is unknown or not viewable.');
+        }
+      }
+
       $accessToken = $this->issueAccessToken($accessTokenTTL, $client, (string) $user->id(), [$scope]);
+
+      if ($workspace !== NULL) {
+        $ttl = self::accessTokenTtlSeconds($accessTokenTTL);
+        $this->previewWorkspaces->setWithExpire(self::workspaceStoreKey($accessToken->getIdentifier()), (string) $workspace->id(), $ttl);
+      }
 
       // The commit point. Every check has passed and the token exists, so
       // now — and only now — the proven challenge is spent and the
@@ -349,8 +374,7 @@ class PreviewAssertionGrant extends AbstractGrant {
    * through the recovery lane, registering afresh.
    */
   private function registerSessionChallenge(string $client_id, UnencryptedToken $assertion, string $challenge, \DateInterval $token_ttl): void {
-    $now = new \DateTimeImmutable();
-    $ttl = $now->add($token_ttl)->getTimestamp() - $now->getTimestamp() + self::CHALLENGE_TTL_SLACK_SECONDS;
+    $ttl = self::accessTokenTtlSeconds($token_ttl) + self::CHALLENGE_TTL_SLACK_SECONDS;
     $sub = (string) $assertion->claims()->get(RegisteredClaims::SUBJECT);
     $this->sessionChallenges->setWithExpire(self::challengeKey($client_id, $sub, $challenge), TRUE, $ttl);
   }
@@ -382,17 +406,34 @@ class PreviewAssertionGrant extends AbstractGrant {
 
   /**
    * Clamps the consumer-provided token TTL to the module's hard cap.
-   *
-   * A DateInterval has no absolute length until anchored to a date, so the
-   * comparison anchors both to the same instant.
    */
   private static function capTokenTTL(\DateInterval $accessTokenTTL): \DateInterval {
-    $now = new \DateTimeImmutable();
-    $seconds = $now->add($accessTokenTTL)->getTimestamp() - $now->getTimestamp();
-    if ($seconds <= self::MAX_TOKEN_TTL_SECONDS) {
+    if (self::accessTokenTtlSeconds($accessTokenTTL) <= self::MAX_TOKEN_TTL_SECONDS) {
       return $accessTokenTTL;
     }
     return new \DateInterval(\sprintf('PT%dS', self::MAX_TOKEN_TTL_SECONDS));
+  }
+
+  /**
+   * Resolves a token TTL to seconds.
+   *
+   * A DateInterval has no absolute length until anchored to a date, so this
+   * anchors it to the current instant.
+   */
+  private static function accessTokenTtlSeconds(\DateInterval $accessTokenTTL): int {
+    $now = new \DateTimeImmutable();
+    return $now->add($accessTokenTTL)->getTimestamp() - $now->getTimestamp();
+  }
+
+  /**
+   * Builds the key-value key binding an access token to a preview workspace.
+   *
+   * The token's "value" is the league identifier, which is also the JWT "jti"
+   * the content API's bearer token carries — so the subscriber can look up
+   * the workspace for the token authenticating the request.
+   */
+  public static function workspaceStoreKey(string $token_value): string {
+    return 'token:' . $token_value;
   }
 
   /**

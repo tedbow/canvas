@@ -61,6 +61,8 @@ export interface DraftData {
   /** Unix epoch milliseconds after which the access token is invalid. */
   tokenExpiresAt: number;
   codeVerifier: string;
+  /** The workspace the editor was previewing in, to detect a preview rendered without it. */
+  workspace?: string;
 }
 
 /**
@@ -139,6 +141,9 @@ function sessionData(data: DraftData): DraftData {
     tokenType: data.tokenType,
     tokenExpiresAt: data.tokenExpiresAt,
     codeVerifier: data.codeVerifier,
+    ...(typeof data.workspace === 'string'
+      ? { workspace: data.workspace }
+      : {}),
   };
 }
 

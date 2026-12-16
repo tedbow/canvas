@@ -25,6 +25,7 @@ use Drupal\workspaces\Entity\Workspace;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use Drupal\workspaces\WorkspaceTrackerInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -39,6 +40,7 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
  */
 #[Group('canvas')]
 #[Group('canvas_auto_save')]
+#[RunTestsInSeparateProcesses]
 final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
 
   use RequestTrait;

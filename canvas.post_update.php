@@ -31,7 +31,9 @@ use Drupal\Core\Entity\EntityInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
+use Drupal\Core\Language\LanguageManagerInterface;
 use Drupal\Core\Site\Settings;
+use Drupal\Core\StringTranslation\TranslatableMarkup;
 use Drupal\Core\TempStore\SharedTempStoreFactory;
 use Drupal\field\Entity\FieldConfig;
 use Drupal\image\Entity\ImageStyle;
@@ -239,7 +241,6 @@ function canvas_post_update_0010_migrate_auto_save(): void {
     // part of the SharedTempStore public API.
     $reflection = new \ReflectionObject($tempstore);
     $storage_property = $reflection->getProperty('storage');
-    $storage_property->setAccessible(TRUE);
     $tempstore_storage = $storage_property->getValue($tempstore);
 
     foreach ($tempstore_storage->getAll() as $key => $value) {
@@ -686,11 +687,8 @@ function canvas_post_update_0026_rehash_auto_save_items(): void {
   // AutoSaveManager's normalization helpers are private static. Use reflection
   // to reach the necessary helpers without converting them to public.
   $normalize = new \ReflectionMethod(AutoSaveManager::class, 'normalizeEntity');
-  $normalize->setAccessible(TRUE);
   $generate_hash = new \ReflectionMethod(AutoSaveManager::class, 'generateHash');
-  $generate_hash->setAccessible(TRUE);
   $to_storable = new \ReflectionMethod(AutoSaveManager::class, 'toStorableArray');
-  $to_storable->setAccessible(TRUE);
 
   foreach ($auto_save_store->getAll() as $key => $item) {
     \assert(\is_array($item));
@@ -838,6 +836,7 @@ function canvas_post_update_0031_canvas_page_canonical_url_metatag_default(array
   $page_storage = \Drupal::entityTypeManager()->getStorage(Page::ENTITY_TYPE_ID);
 
   if (!isset($sandbox['ids'])) {
+    // @phpstan-ignore canvas.noConfigCreatingHelpersInUpdateFunctions (ensureMetatagDefaults() is the only definition of this config. Fresh installs and later metatag installs also get it from there.)
     PageHooks::ensureMetatagDefaults(\Drupal::moduleHandler(), \Drupal::entityTypeManager());
     $sandbox['ids'] = \array_values($page_storage->getQuery()->accessCheck(FALSE)->execute());
     $sandbox['total'] = \count($sandbox['ids']);
@@ -876,7 +875,33 @@ function canvas_post_update_0031_canvas_page_canonical_url_metatag_default(array
 function canvas_post_update_0032_install_empty_slot_marker(): void {
   // config/install is only processed at module install time, but exposed
   // slots need the marker component to represent empty overrides.
-  Marker::ensureComponent(Marker::EMPTY_SLOT_LOCAL_ID);
+  if (Component::load(Marker::EMPTY_SLOT_COMPONENT_ID)) {
+    return;
+  }
+
+  // Do not read these values from config/install. That file can change in a
+  // later release, and a site can skip releases when it updates.
+  $langcode = \Drupal::service(LanguageManagerInterface::class)->getDefaultLanguage()->getId();
+  Component::create([
+    // Use the same language for the label and the langcode. Otherwise, locale
+    // replaces its translation with the English label.
+    // @see \Drupal\locale\LocaleConfigSubscriber::onConfigSave()
+    'langcode' => $langcode,
+    'label' => (string) new TranslatableMarkup('Empty slot', [], ['langcode' => $langcode]),
+    'status' => FALSE,
+    'dependencies' => ['enforced' => ['module' => ['canvas']]],
+    'id' => Marker::EMPTY_SLOT_COMPONENT_ID,
+    'provider' => 'canvas',
+    'source' => Marker::SOURCE_PLUGIN_ID,
+    'source_local_id' => Marker::EMPTY_SLOT_LOCAL_ID,
+    'active_version' => '3b12c0b99a6caecc',
+    'versioned_properties' => [
+      'active' => [
+        'settings' => [],
+        'fallback_metadata' => ['slot_definitions' => []],
+      ],
+    ],
+  ])->save();
 }
 
 /**
@@ -901,6 +926,7 @@ function canvas_post_update_0031_migrate_auto_save_to_workspace(array &$sandbox)
   /** @var \Drupal\canvas\AutoSave\Workspace\LegacyAutoSaveMigrator $migrator */
   $migrator = \Drupal::service(LegacyAutoSaveMigrator::class);
   foreach (\array_splice($sandbox['keys'], 0, 25) as $key) {
+    // @phpstan-ignore canvas.noConfigCreatingHelpersInUpdateFunctions (migrate() recreates each 1.x auto-save draft from that site's own stored row, not from values that change between releases.)
     $migrator->migrate((string) $key);
   }
   if ($sandbox['keys'] !== []) {

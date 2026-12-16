@@ -6,6 +6,7 @@ namespace Drupal\Tests\canvas_headless\Unit;
 
 use Drupal\canvas\CanvasClientCapabilities;
 use Drupal\canvas_headless\Cache\HeadlessContentFormatCacheContext;
+use Drupal\canvas_headless\CanvasContentApiRequestMatcher;
 use Drupal\canvas_headless\CanvasHeadlessServiceProvider;
 use Drupal\canvas_headless\EventSubscriber\DetachedPreviewRouteSubscriber;
 use Drupal\canvas_headless\EventSubscriber\PreviewLanguageSubscriber;
@@ -21,8 +22,6 @@ use Drupal\Core\PathProcessor\InboundPathProcessorInterface;
 use Drupal\Core\Routing\CacheableRouteProviderInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
-use Drupal\language\ConfigurableLanguageManagerInterface;
-use Drupal\language\Plugin\LanguageNegotiation\LanguageNegotiationUrl;
 use Drupal\simple_oauth\Authentication\TokenAuthUserInterface;
 use Drupal\simple_oauth\Entity\Oauth2TokenInterface;
 use Drupal\simple_oauth\Oauth2ScopeInterface;
@@ -135,67 +134,16 @@ final class CanvasContentApiRequestTest extends UnitTestCase {
    * Tests that Internal Page Cache skips the public content API endpoint.
    */
   public function testInternalPageCachePolicy(): void {
-    $policy = new DisallowCanvasContentApiRequests();
-
-    self::assertSame(
-      RequestPolicyInterface::DENY,
-      $policy->check(Request::create(CanvasContentApiRequest::API_PATH)),
-    );
-    self::assertSame(
-      RequestPolicyInterface::DENY,
-      $policy->check(Request::create('/canvas/content-api/entity')),
-    );
-    self::assertNull($policy->check(Request::create('/ordinary')));
-    // Without the language module's path processor, prefixes stay untouched.
-    self::assertNull($policy->check(Request::create('/francais/canvas/content-api/entity')));
-
-    $language_manager = $this->createMock(ConfigurableLanguageManagerInterface::class);
-    $language_manager->method('getLanguages')->willReturn([
-      'en' => new Language(['id' => 'en']),
-      'fr' => new Language(['id' => 'fr']),
-    ]);
-    $language_processor = new LanguageNegotiationUrl();
-    $language_processor->setLanguageManager($language_manager);
-    $language_processor->setConfig($this->getConfigFactoryStub([
-      'language.negotiation' => [
-        'url' => [
-          'source' => LanguageNegotiationUrl::CONFIG_PATH_PREFIX,
-          'prefixes' => ['en' => '', 'fr' => 'francais'],
-        ],
-      ],
-    ]));
-    $policy = new DisallowCanvasContentApiRequests($language_processor);
-    foreach ([
-      '/canvas/content-api',
-      '/canvas/content-api/entity',
-      '/francais/canvas/content-api',
-      '/francais/canvas/content-api/entity',
-      // cspell:ignore ncais Dapi
-      '/fr%61ncais/canvas/content-api/entity',
-      '/canvas/content%2Dapi/entity',
-    ] as $path) {
+    $policy = new DisallowCanvasContentApiRequests(new CanvasContentApiRequestMatcher(NULL));
+    foreach ([CanvasContentApiRequest::API_PATH, '/canvas/content-api/entity'] as $path) {
       self::assertSame(RequestPolicyInterface::DENY, $policy->check(Request::create($path)), $path);
     }
-    foreach ([
-      '/ordinary',
-      '/francais/ordinary',
-      '/fr/canvas/content-api/entity',
-      '/francais/canvas/content-api/entity/extra',
-    ] as $path) {
-      self::assertNull($policy->check(Request::create($path)), $path);
-    }
-
-    $request = Request::create('/francais/canvas/content-api/entity');
+    self::assertNull($policy->check(Request::create('/ordinary')));
+    // A language-prefixed endpoint matches once the matcher strips the prefix.
     $processor = $this->createMock(InboundPathProcessorInterface::class);
-    $processor->expects($this->once())->method('processInbound')->willReturnCallback(
-      static function (string $path, Request $processed_request) use ($request): string {
-        self::assertNotSame($request, $processed_request);
-        $processed_request->attributes->set('_language_processed', TRUE);
-        return '/canvas/content-api/entity';
-      },
-    );
-    self::assertSame(RequestPolicyInterface::DENY, (new DisallowCanvasContentApiRequests($processor))->check($request));
-    self::assertFalse($request->attributes->has('_language_processed'));
+    $processor->method('processInbound')->willReturn('/canvas/content-api/entity');
+    $policy = new DisallowCanvasContentApiRequests(new CanvasContentApiRequestMatcher($processor));
+    self::assertSame(RequestPolicyInterface::DENY, $policy->check(Request::create('/francais/canvas/content-api/entity')));
 
     $container = new ContainerBuilder();
     $provider = new CanvasHeadlessServiceProvider();
@@ -206,7 +154,7 @@ final class CanvasContentApiRequestTest extends UnitTestCase {
       static fn (Request $request): string => $request->isMethodCacheable() ? RequestPolicyInterface::ALLOW : RequestPolicyInterface::DENY,
     );
     $container->set('test.shared_policy', $shared_policy);
-    $container->set(DisallowCanvasContentApiRequests::class, new DisallowCanvasContentApiRequests());
+    $container->set(DisallowCanvasContentApiRequests::class, new DisallowCanvasContentApiRequests(new CanvasContentApiRequestMatcher(NULL)));
     $container->register('http_middleware.page_cache')
       ->setArguments([NULL, new Reference('test.shared_policy')]);
     $provider->alter($container);
@@ -364,6 +312,13 @@ final class CanvasContentApiRequestTest extends UnitTestCase {
       'page variant preview' => [
         [
           CanvasContentApiRequest::PAGE_VARIANT_PREVIEW_QUERY => 'alternate',
+        ],
+        TRUE,
+        '/',
+      ],
+      'pattern preview' => [
+        [
+          CanvasContentApiRequest::PATTERN_PREVIEW_QUERY => 'cards',
         ],
         TRUE,
         '/',

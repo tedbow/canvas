@@ -11,7 +11,6 @@ use Drupal\canvas_ai_agents_test\EventSubscriber\LayoutFixtureSubscriber;
 use Drupal\Component\Plugin\PluginManagerInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
-use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use Drupal\Tests\user\Traits\UserCreationTrait;
@@ -49,17 +48,6 @@ final class LayoutFixtureSubscriberTest extends CanvasKernelTestBase {
   ];
 
   /**
-   * {@inheritdoc}
-   *
-   * These configs are provided by the ai_agents_test module
-   * and are excluded because they fail config schema validation.
-   */
-  protected static $configSchemaCheckerExclusions = [
-    'views.view.ai_agents_test_group_result',
-    'views.view.ai_agents_test_result',
-  ];
-
-  /**
    * The AI function call plugin manager.
    */
   private PluginManagerInterface $functionCallManager;
@@ -73,12 +61,19 @@ final class LayoutFixtureSubscriberTest extends CanvasKernelTestBase {
    * {@inheritdoc}
    */
   protected function setUp(): void {
+    // Set here, not as a property, so this works on Drupal 11 and 12. Drupal 12
+    // gives the parent property a type, and Drupal 11 doesn't.
+    // The ai_agents_test module provides these views, and they fail config
+    // schema validation.
+    static::$configSchemaCheckerExclusions = [
+      'views.view.ai_agents_test_group_result',
+      'views.view.ai_agents_test_result',
+    ];
     parent::setUp();
     $this->installEntitySchema('path_alias');
     $this->installEntitySchema('user');
     $this->installEntitySchema('ai_agents_test');
     $user = $this->createUser([CanvasAiPermissions::USE_CANVAS_AI]);
-    $this->assertInstanceOf(AccountInterface::class, $user);
     $this->container->get(AccountProxyInterface::class)->setAccount($user);
     $this->functionCallManager = $this->container->get('plugin.manager.ai.function_calls');
     $this->tempStore = $this->container->get(CanvasAiTempStore::class);

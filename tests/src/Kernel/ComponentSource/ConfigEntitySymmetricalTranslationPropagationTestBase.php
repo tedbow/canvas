@@ -572,7 +572,6 @@ abstract class ConfigEntitySymmetricalTranslationPropagationTestBase extends Tra
     // A user who can update the base config entity can create/update/delete its
     // overrides.
     $editor = $this->createUser([$admin_permission]);
-    self::assertNotFalse($editor);
     foreach (['update', 'delete'] as $op) {
       self::assertTrue($handler->access($override, $op, $editor), "Editor can $op the override.");
     }
@@ -580,7 +579,6 @@ abstract class ConfigEntitySymmetricalTranslationPropagationTestBase extends Tra
 
     // A user with no permission cannot view, update, delete or create it.
     $stranger = $this->createUser([]);
-    self::assertNotFalse($stranger);
     foreach (['view', 'update', 'delete'] as $op) {
       self::assertFalse($handler->access($override, $op, $stranger), "Stranger cannot $op the override.");
     }

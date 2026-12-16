@@ -14,7 +14,6 @@ use Drupal\canvas\Entity\JavaScriptComponent;
 use Drupal\canvas\Entity\PageVariant;
 use Drupal\Core\Authentication\AuthenticationProviderInterface;
 use Drupal\Core\Routing\RouteMatch;
-use Drupal\simple_oauth\Authentication\Provider\SimpleOauthAuthenticationProvider;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -38,7 +37,7 @@ class CanvasOauthAuthenticationProvider implements AuthenticationProviderInterfa
 
   public function __construct(
     #[Autowire(service: '@simple_oauth.authentication.simple_oauth')]
-    private readonly SimpleOauthAuthenticationProvider $simpleOauthAuthenticationProvider,
+    private readonly AuthenticationProviderInterface $simpleOauthAuthenticationProvider,
   ) {}
 
   /**
@@ -63,6 +62,9 @@ class CanvasOauthAuthenticationProvider implements AuthenticationProviderInterfa
     // Special case: named external API routes that are not covered by the
     // config or content entity checks below.
     $named_routes = [
+      'canvas_headless.frontends.get',
+      'canvas_headless.frontends.post',
+      'canvas_headless.frontends.delete',
       'canvas.api.artifacts.upload',
       'canvas.api.code_component.validate',
       'canvas.api.config.page_region.gone.collection',

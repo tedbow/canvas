@@ -8,6 +8,7 @@ use Drupal\canvas\Entity\JavaScriptComponent;
 use Drupal\canvas_ai\CanvasAiPermissions;
 use Drupal\canvas_ai\Plugin\AiFunctionCall\EditComponentJs;
 use Drupal\Component\Serialization\Json;
+use Drupal\Component\Serialization\Yaml;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use Drupal\Tests\canvas_ai\Traits\FunctionalCallTestTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
@@ -119,6 +120,24 @@ final class EditComponentJsTest extends CanvasKernelTestBase {
         'type' => 'string',
         'example' => 'John Doe',
       ],
+      [
+        'id' => 'isHidden',
+        'name' => 'Is Hidden',
+        'type' => 'boolean',
+        'example' => FALSE,
+      ],
+      [
+        'id' => 'offset',
+        'name' => 'Offset',
+        'type' => 'integer',
+        'example' => 0,
+      ],
+      [
+        'id' => 'code',
+        'name' => 'Code',
+        'type' => 'string',
+        'example' => '0',
+      ],
     ]);
 
     $tool->setContextValue('javascript', $js_content);
@@ -155,8 +174,23 @@ final class EditComponentJsTest extends CanvasKernelTestBase {
         'type' => 'string',
         'examples' => ['John Doe'],
       ],
+      'isHidden' => [
+        'title' => 'Is Hidden',
+        'type' => 'boolean',
+        'examples' => [FALSE],
+      ],
+      'offset' => [
+        'title' => 'Offset',
+        'type' => 'integer',
+        'examples' => [0],
+      ],
+      'code' => [
+        'title' => 'Code',
+        'type' => 'string',
+        'examples' => ['0'],
+      ],
     ];
-    $this->assertEquals($props_metadata, Json::decode($result['props_metadata']));
+    $this->assertSame($props_metadata, Json::decode($result['props_metadata']));
     self::assertEquals(['title', 'description'], $result['required_props']);
     // No slots supplied: structured output exposes an empty slots metadata.
     $this->assertArrayHasKey('slots_metadata', $result);
@@ -248,6 +282,65 @@ final class EditComponentJsTest extends CanvasKernelTestBase {
   }
 
   /**
+   * Tests that an edit keeps the color picker keys of a color prop.
+   *
+   * The agent reads the props with the get tool and passes them back to the
+   * edit tool, so both must carry 'x-canvas-color-picker' and
+   * 'x-canvas-color-folders'.
+   */
+  public function testEditKeepsColorPropKeys(): void {
+    // The get tool needs access to the component.
+    $this->setUpCurrentUser([], [JavaScriptComponent::ADMIN_PERMISSION, CanvasAiPermissions::USE_CANVAS_AI]);
+    $color_prop = [
+      'title' => 'Background Color',
+      'type' => 'string',
+      '$ref' => 'json-schema-definitions://canvas.module/color',
+      'x-canvas-color-picker' => 'kit-only',
+      'x-canvas-color-folders' => ['88888888-8888-4888-8888-888888888888'],
+      'examples' => ['#ffffff'],
+    ];
+    JavaScriptComponent::create([
+      'machineName' => 'component_with_color',
+      'name' => 'Component With Color',
+      'status' => FALSE,
+      'props' => ['backgroundColor' => $color_prop],
+      'required' => [],
+      'slots' => [],
+      'js' => ['original' => 'console.log("x");', 'compiled' => 'console.log("x");'],
+      'css' => ['original' => '', 'compiled' => ''],
+      'dataDependencies' => [],
+    ])->save();
+
+    $output = $this->getToolOutput('ai_agent:get_js_component', [
+      'component_name' => 'component_with_color',
+    ]);
+    $component = Yaml::decode($output);
+    $this->assertIsArray($component, $output);
+    $this->assertSame([
+      [
+        'id' => 'backgroundColor',
+        'name' => 'Background Color',
+        'type' => 'string',
+        'example' => '#ffffff',
+        '$ref' => 'json-schema-definitions://canvas.module/color',
+        'x-canvas-color-picker' => 'kit-only',
+        'x-canvas-color-folders' => ['88888888-8888-4888-8888-888888888888'],
+      ],
+    ], $component['props_metadata']);
+
+    $tool = $this->functionCallManager->createInstance('ai_agent:edit_component_js');
+    $this->assertInstanceOf(EditComponentJs::class, $tool);
+    $tool->setContextValue('javascript', 'console.log("x");');
+    $tool->setContextValue('props_metadata', Json::encode($component['props_metadata']));
+    $tool->setContextValue('component_machine_name', 'component_with_color');
+    $tool->execute();
+    $result = $tool->getStructuredOutput();
+
+    $this->assertArrayHasKey('props_metadata', $result, $tool->getReadableOutput());
+    $this->assertEquals(['backgroundColor' => $color_prop], Json::decode($result['props_metadata']));
+  }
+
+  /**
    * Tests that every error of an edit call is reported together.
    *
    * @param array $contexts
@@ -276,6 +369,10 @@ final class EditComponentJsTest extends CanvasKernelTestBase {
    *   An array of test cases.
    */
   public static function errorsProvider(): array {
+    // Drupal 11.5 changed core's component metadata schema, which shortened
+    // the JSON Schema error message for invalid values.
+    // @see https://www.drupal.org/i/3554720
+    $or_an_object = version_compare(\Drupal::VERSION, '11.5', '>=') ? '' : ' or an object';
     $title_prop = Json::encode([
       ['id' => 'title', 'name' => 'Title', 'type' => 'string', 'example' => 'Hi'],
     ]);
@@ -367,7 +464,27 @@ final class EditComponentJsTest extends CanvasKernelTestBase {
           ]),
           'component_machine_name' => 'existing_component',
         ],
-        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string or an object is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer or an object is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
+        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string' . $or_an_object . ' is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer' . $or_an_object . ' is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
+      ],
+      'empty string prop example' => [
+        'contexts' => [
+          'javascript' => 'console.log("Hello World");',
+          'props_metadata' => Json::encode([
+            ['id' => 'title', 'name' => 'Title', 'type' => 'string', 'example' => ''],
+          ]),
+          'component_machine_name' => 'existing_component',
+        ],
+        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure: Prop "title" example value `""` cannot be used as a default.',
+      ],
+      'null prop example' => [
+        'contexts' => [
+          'javascript' => 'console.log("Hello World");',
+          'props_metadata' => Json::encode([
+            ['id' => 'title', 'name' => 'Title', 'type' => 'string', 'example' => NULL],
+          ]),
+          'component_machine_name' => 'existing_component',
+        ],
+        'expected_error' => $nothing_applied . ' ## Component - Component validation errors: component_structure.props.title.examples.0: This value should not be null. (code ad32d13f-c3d4-423b-909a-857b961eb720)',
       ],
       'slot and structure errors are reported together' => [
         'contexts' => [
@@ -379,7 +496,7 @@ final class EditComponentJsTest extends CanvasKernelTestBase {
           'slots_metadata' => $accordion_content_slot,
           'component_machine_name' => 'existing_component',
         ],
-        'expected_error' => $nothing_applied . ' ## Slot 0 - ' . $accordion_content_error . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string or an object is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer or an object is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
+        'expected_error' => $nothing_applied . ' ## Slot 0 - ' . $accordion_content_error . ' ## Component - Component validation errors: component_structure: Prop "title" has invalid example value: [] Integer value found, but a string' . $or_an_object . ' is required component_structure: Prop "count" has invalid example value: [] String value found, but an integer' . $or_an_object . ' is required component_structure.props.count.examples.0: This value should be of the correct primitive type.',
       ],
     ];
   }

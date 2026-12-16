@@ -7,11 +7,12 @@ slot is a slot in the content template where each article can have its own
 components. Components placed in the slot in the content template are the
 default content, shown until an article overrides it.
 
-Each exposed slot stores its content in a field on the content type. New fields
-use the `canvas_slot_` machine name prefix.
+Each exposed slot stores its content in a field on the content type. These
+fields use the `canvas_slot_` machine name prefix.
 
 Exposed slots are supported in the **Full content** content template of node
-types.
+types only. Content templates of other entity types, such as users or taxonomy
+terms, cannot expose slots.
 
 ## Permissions
 
@@ -40,12 +41,19 @@ only give it to trusted users.
 4. Click **Enable editing**.
 5. Select **Add new slot…**, then enter a label and a machine name. The machine
    name cannot be changed later. To reuse an existing slot field instead,
-   select it. Articles that already have content in that field show it again.
+   select it. If the Article content type already has that field, articles
+   that have content in it show that exposed slot content again. If the field
+   is from another content type, it is added to the Article content type, and
+   no article has content in it yet. Click **Enable editing**: this adds the
+   field to the content type right away, even before you publish.
 6. Optionally, add default content to the slot.
 7. Publish the changes to the content template.
 
 A slot inside or around another exposed slot cannot be exposed. To rename an
-exposed slot, click **Edit label** in the slot menu.
+exposed slot, click **Edit label** in the slot menu in Canvas; its label in
+**Manage fields** is read-only. Publishing the changes to the content template
+also updates the slot's field label on the content type, as listed in **Manage
+fields**.
 
 ## Editing an article's exposed slots
 
@@ -54,12 +62,38 @@ exposed slot, click **Edit label** in the slot menu.
 2. Select an exposed slot. Only exposed slots can be edited. The rest of the
    content template is shown as a preview.
 3. If the slot shows default content, click **Override** to copy it into the
-   article.
+   article. Component inputs that the template links to a field, such as an
+   article's title, are copied as the value they show for this article. They do
+   not follow later changes to that field. An image input linked to an image
+   field or a media field keeps pointing to the same image or media item if the
+   component stores images the same way as that field. Otherwise, and for any
+   other linked input whose value cannot be copied as it is, the input gets the
+   component's example value instead. A linked input that is empty for this
+   article stays empty, unless the component requires a value.
 4. Add, edit, or remove components in the slot.
 5. Publish the changes.
 
 To show the default content again, click **Revert to default** in the slot
 menu. An override without components shows nothing.
+
+## Translating exposed slot content
+
+Exposed slot content is translated symmetrically, like other Canvas content:
+every translation of an article has the same components in an exposed slot,
+and only the translatable inputs of each component differ per language. See
+[Translations](/guides/translations).
+
+- Whether a slot is overridden, and with which components, is the same for all
+  translations of an article.
+- Add, remove, or move components in the article's default translation. In
+  another translation, only the inputs of the components can be changed.
+- When the Content Translation module is installed, Canvas sets this for every
+  `canvas_slot_` field. The content language settings at
+  `/admin/config/regional/content-language` and the field's edit form have no
+  **Translatable elements** checkboxes for these fields.
+- A configuration import fails if a `canvas_slot_` field has another setting
+  than `translation_sync: { inputs: inputs, tree: '0' }`, with the keys in
+  this order.
 
 ## Finding content with exposed slots
 
@@ -88,4 +122,5 @@ the field is exposed again. Deleting a component that contains exposed slots
 also disables editing on those slots.
 
 To delete the content, delete the slot field at
-`/admin/structure/types/manage/article/fields`.
+`/admin/structure/types/manage/article/fields`. If the slot field is still
+exposed, deleting it also removes the exposed slot from the content template.

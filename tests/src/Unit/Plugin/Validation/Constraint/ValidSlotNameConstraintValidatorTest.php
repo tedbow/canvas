@@ -7,13 +7,13 @@ namespace Drupal\Tests\canvas\Unit\Plugin\Validation\Constraint;
 use Drupal\canvas\Plugin\Validation\Constraint\ValidSlotNameConstraint;
 use Drupal\canvas\Plugin\Validation\Constraint\ValidSlotNameConstraintValidator;
 use Drupal\Core\TypedData\TypedDataInterface;
+use Drupal\Core\Validation\ConstraintViolationBuilder;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
-use Symfony\Component\Validator\Violation\ConstraintViolationBuilderInterface;
 
 /**
  * Tests Valid Slot Name Constraint Validator.
@@ -43,7 +43,7 @@ class ValidSlotNameConstraintValidatorTest extends UnitTestCase {
   public function testValidate(mixed $slot_name, bool $is_invalid): void {
     $constraint = new ValidSlotNameConstraint();
 
-    $violation_builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    $violation_builder = $this->createMock(ConstraintViolationBuilder::class);
     $this->context->expects($is_invalid ? $this->once() : $this->never())
       ->method('buildViolation')
       ->with($this->anything())
@@ -77,7 +77,7 @@ class ValidSlotNameConstraintValidatorTest extends UnitTestCase {
       ->method('getObject')
       ->willReturn($data);
 
-    $violation_builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    $violation_builder = $this->createMock(ConstraintViolationBuilder::class);
     $this->context->expects($is_invalid ? $this->once() : $this->never())
       ->method('buildViolation')
       ->with($this->anything())
@@ -95,7 +95,9 @@ class ValidSlotNameConstraintValidatorTest extends UnitTestCase {
     return [
       // Valid slot names.
       ['valid', FALSE],
-      ['even_more-valid', FALSE],
+      ['even_more_valid', FALSE],
+      ['camelCaseSlot', FALSE],
+      ['slot2', FALSE],
       ['aaa', FALSE],
 
       // Invalid slot names - too short.
@@ -109,6 +111,13 @@ class ValidSlotNameConstraintValidatorTest extends UnitTestCase {
       ['__', TRUE],
       ['-not_valid', TRUE],
       ['_not_valid', TRUE],
+      ['0slot', TRUE],
+      ['0-slot', TRUE],
+
+      // Invalid slot names - contains a dash, which Twig reads as minus.
+      // @see https://www.drupal.org/i/3465228
+      ['not-valid', TRUE],
+      ['even_more-valid', TRUE],
 
       // Invalid slot names - ends with invalid character.
       ['not_valid-', TRUE],

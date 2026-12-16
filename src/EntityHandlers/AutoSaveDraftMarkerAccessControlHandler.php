@@ -31,7 +31,7 @@ final class AutoSaveDraftMarkerAccessControlHandler extends EntityAccessControlH
 
   public function __construct(
     EntityTypeInterface $entity_type,
-    private readonly EntityTypeManagerInterface $entityTypeManager,
+    protected EntityTypeManagerInterface $entityTypeManager,
   ) {
     parent::__construct($entity_type);
   }

@@ -15,9 +15,10 @@ services:
     autowire: false
     tags:
       - { name: http_middleware, priority: 150 }
-  Drupal\canvas_headless\PageCache\DisallowCanvasContentApiRequests:
+  Drupal\canvas_headless\CanvasContentApiRequestMatcher:
     arguments:
       $languagePathProcessor: '@?path_processor_language'
+  Drupal\canvas_headless\PageCache\DisallowCanvasContentApiRequests: {}
   Drupal\canvas_headless\Routing\CanvasContentRouteEnhancer:
     tags:
       - { name: route_enhancer, priority: -1000 }
@@ -30,6 +31,7 @@ services:
   Drupal\canvas_headless\EventSubscriber\CanvasContentResponseSubscriber: {}
   Drupal\canvas_headless\EventSubscriber\DetachedPreviewRouteSubscriber: {}
   Drupal\canvas_headless\EventSubscriber\EmbeddedPreviewSubscriber: {}
+  Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber: {}
   Drupal\canvas_headless\CanvasContentEntityRenderer: {}
   Drupal\canvas_headless\CanvasContentTranslationLinks:
     arguments:
@@ -46,6 +48,7 @@ services:
     decoration_on_invalid: ignore
     arguments:
       $inner: '@Drupal\canvas_headless\Access\NodePreviewAccessCheck.inner'
+  Drupal\canvas_headless\FrontendManager: {}
   Drupal\canvas_headless\ExternalComponentSync: {}
   Drupal\canvas_headless\Controller\ExternalComponentSyncController: {}
   Drupal\canvas_headless\CanvasContentSerializer: {}

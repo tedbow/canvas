@@ -150,6 +150,11 @@ export async function redeemAssertion(
       tokenType: exchange.tokenType,
       tokenExpiresAt: Date.now() + exchange.expiresIn * 1000,
       codeVerifier: nextVerifier,
+      // The workspace the editor was previewing in, when the assertion named
+      // one; compared against the workspace the content API reports rendering.
+      ...(typeof claims?.workspace === 'string' && claims.workspace
+        ? { workspace: claims.workspace }
+        : {}),
     },
   };
 }
@@ -264,6 +269,14 @@ export interface DraftServer {
    */
   fetchComponentPreview(
     componentId: string,
+    previewUri?: string,
+  ): Promise<PageResult | null>;
+  /**
+   * Fetches one saved pattern's library preview through the current draft
+   * session without changing that session's entry path.
+   */
+  fetchPatternPreview(
+    patternId: string,
     previewUri?: string,
   ): Promise<PageResult | null>;
 }
@@ -543,6 +556,23 @@ export function createDraftServer(options: DraftServerOptions): DraftServer {
         baseUrl: getConfig().baseUrl,
         draftData,
         componentPreviewId: componentId,
+        previewContext: await getPreviewContext(previewUri ?? '/'),
+        fetchImpl,
+      });
+    },
+
+    async fetchPatternPreview(
+      patternId: string,
+      previewUri?: string,
+    ): Promise<PageResult | null> {
+      const draftData = await getDraftData();
+      if (!draftData || patternId === '') {
+        return null;
+      }
+      return fetchPage('/', {
+        baseUrl: getConfig().baseUrl,
+        draftData,
+        patternPreviewId: patternId,
         previewContext: await getPreviewContext(previewUri ?? '/'),
         fetchImpl,
       });

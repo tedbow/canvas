@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace Drupal\canvas_headless;
 
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Language\LanguageManagerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Url;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use Lcobucci\JWT\Builder;
 use Lcobucci\JWT\JwtFacade;
 use Lcobucci\JWT\Signer\Key\InMemory;
 use Lcobucci\JWT\Signer\Rsa\Sha256;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
 /**
  * Mints signed preview assertions (RFC 7523 JWTs).
@@ -58,11 +61,27 @@ class PreviewAssertionFactory implements PreviewAssertionFactoryInterface {
    */
   public const CLIENT_ID = 'canvas_headless';
 
+  /**
+   * The claim carrying the workspace the assertion was minted in.
+   */
+  public const WORKSPACE_CLAIM = 'workspace';
+
+  /**
+   * The renewUrl query parameter naming the workspace to renew in.
+   *
+   * @see \Drupal\canvas_headless\Controller\AssertionController::renew()
+   */
+  public const RENEW_WORKSPACE_PARAMETER = 'staging_workspace';
+
   public function __construct(
     protected ConfigFactoryInterface $configFactory,
     protected FileSystemInterface $fileSystem,
     protected UuidInterface $uuid,
     protected LanguageManagerInterface $languageManager,
+    // Nullable only so the container compiles on a site updating from 1.x
+    // before canvas_update_11201() enables Workspaces.
+    #[Autowire(service: 'workspaces.manager')]
+    protected ?WorkspaceManagerInterface $workspaceManager,
   ) {}
 
   /**
@@ -93,13 +112,22 @@ class PreviewAssertionFactory implements PreviewAssertionFactoryInterface {
     $path = self::withPreviewContext($path, $preview_context);
     $expiration = (int) $this->configFactory->get('canvas_headless.settings')->get('assertion_expiration');
     $audience = self::tokenEndpointAudience($this->languageManager);
+    // The workspace the editor is previewing in: the active workspace, or
+    // Main when none is active.
+    \assert($this->workspaceManager !== NULL);
+    $staging_id = AutoSaveWorkspace::stagingId($this->workspaceManager);
     // The absolute URL of the standalone renewal route, as seen by the
     // *editor's browser*: assertions are minted during a browser request, so
     // the current request's scheme and host are exactly the origin the
     // browser reaches Drupal on — even in multi-origin topologies where the
     // app's server-side calls use a different one. Carried as a signed
     // claim, it needs no frontend configuration and cannot be tampered with.
-    $renew_url = Url::fromRoute('canvas_headless.renew', [], ['absolute' => TRUE])->toString();
+    // It names the workspace, which a top-level navigation cannot send in the
+    // X-Canvas-Workspace header, so renewal stays in that workspace.
+    $renew_url = Url::fromRoute('canvas_headless.renew', [], [
+      'absolute' => TRUE,
+      'query' => [self::RENEW_WORKSPACE_PARAMETER => $staging_id],
+    ])->toString();
     // The site UUID, not a URL: unique per installation and independent of
     // the request origin, it survives multi-origin topologies and fences
     // separately installed sites that share a keypair. Clones of one
@@ -109,11 +137,14 @@ class PreviewAssertionFactory implements PreviewAssertionFactoryInterface {
     $jti = $this->uuid->generate();
     \assert($issuer !== '' && $audience !== '' && $jti !== '');
 
+    // The workspace for the content API to activate. Main needs no claim.
+    $workspace = $staging_id === AutoSaveWorkspace::ID ? NULL : $staging_id;
+
     $token = (new JwtFacade())->issue(
       new Sha256(),
       InMemory::file($this->getKeyPath()),
-      function (Builder $builder, \DateTimeImmutable $now) use ($audience, $expiration, $issuer, $jti, $path, $renew_url, $renewal, $resource_version, $user): Builder {
-        return $builder
+      function (Builder $builder, \DateTimeImmutable $now) use ($audience, $expiration, $issuer, $jti, $path, $renew_url, $renewal, $resource_version, $user, $workspace): Builder {
+        $builder = $builder
           ->withHeader('typ', self::TYP_HEADER)
           ->issuedBy($issuer)
           ->permittedFor($audience)
@@ -131,6 +162,10 @@ class PreviewAssertionFactory implements PreviewAssertionFactoryInterface {
           ->withClaim('path', $path)
           ->withClaim('resourceVersion', $resource_version)
           ->withClaim('renewUrl', $renew_url);
+        if ($workspace !== NULL) {
+          $builder = $builder->withClaim(self::WORKSPACE_CLAIM, $workspace);
+        }
+        return $builder;
       },
     );
 
@@ -146,7 +181,7 @@ class PreviewAssertionFactory implements PreviewAssertionFactoryInterface {
    *
    * @param string $path
    *   The validated entry path.
-   * @param array{viewMode?: string, pageVariant?: string, language?: string, excludeAutoSave?: bool} $preview_context
+   * @param array{viewMode?: string, pageVariant?: string, pattern?: string, language?: string, excludeAutoSave?: bool} $preview_context
    *   Explicit choices from the preview host.
    *
    * @return string
@@ -157,7 +192,7 @@ class PreviewAssertionFactory implements PreviewAssertionFactoryInterface {
       return $path;
     }
     $markers = [];
-    foreach (['language', 'viewMode', 'pageVariant', 'excludeAutoSave'] as $name) {
+    foreach (['language', 'viewMode', 'pageVariant', 'pattern', 'excludeAutoSave'] as $name) {
       if (isset($preview_context[$name])) {
         $value = $preview_context[$name];
         $markers['_canvas_' . $name] = \is_bool($value) ? ($value ? 'true' : 'false') : $value;

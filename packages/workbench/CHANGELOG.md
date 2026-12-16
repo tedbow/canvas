@@ -1,5 +1,27 @@
 # @drupal-canvas/workbench
 
+## 0.15.1
+
+### Patch Changes
+
+- 243038a: Require the `canvas_slot_` prefix for every exposed slot field name
+  in a content template spec, as Drupal Canvas does. Validation rejects an
+  `exposedSlots` key without the prefix.
+- 6a9ba6e: Update `lucide-react` to `^1.0.0`.
+- 276a00d: Update `react-dom` to `19.3.1`, `react` to `19.3.1`.
+- 5eab884: Require React Router 7.18.5 or later to address security advisories.
+
+## 0.15.0
+
+### Minor Changes
+
+- 6c9eea2: Add exposed slots: per-entity editable areas in content templates
+
+### Patch Changes
+
+- Updated dependencies [515fb66]
+  - drupal-canvas@0.9.0
+
 ## 0.14.0
 
 ### Minor Changes

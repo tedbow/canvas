@@ -29,7 +29,6 @@ use Drupal\Core\File\FileExists;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\GeneratedUrl;
 use Drupal\Core\Plugin\Component as SdcPlugin;
-use Drupal\Core\Render\AttachmentsInterface;
 use Drupal\Core\StreamWrapper\PublicStream;
 use Drupal\Core\Theme\ComponentPluginManager;
 use Drupal\datetime\Plugin\Field\FieldType\DateTimeItem;
@@ -43,7 +42,6 @@ use Drupal\node\Entity\NodeType;
 use Drupal\Tests\canvas\Kernel\BrokenComponentManager;
 use Drupal\Tests\canvas\Kernel\BrokenPluginManagerInterface;
 use Drupal\Tests\canvas\Traits\SingleDirectoryComponentTreeTestTrait;
-use Drupal\text\TextProcessed;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Depends;
@@ -137,7 +135,10 @@ final class SingleDirectoryComponentTest extends JsonSchemaPropsComponentSourceB
     $this->installEntitySchema('node');
     $this->installConfig('node');
     $this->createContentType(['type' => 'article']);
-    $this->expectedDefaultComponentInstallCount++;
+    // Node's syndicate block becomes a Component. Drupal 12 removed it.
+    if (class_exists('Drupal\node\Plugin\Block\SyndicateBlock')) {
+      $this->expectedDefaultComponentInstallCount++;
+    }
     parent::testGetClientSideInfo($component_ids);
   }
 
@@ -292,19 +293,12 @@ final class SingleDirectoryComponentTest extends JsonSchemaPropsComponentSourceB
       'sdc.canvas_test_sdc.two_column',
       'sdc.canvas_test_sdc.video',
       'sdc.sdc_theme_test.bar',
+      'sdc.sdc_theme_test.cva',
+      'sdc.sdc_theme_test.input',
       'sdc.sdc_theme_test.lib-overrides',
       'sdc.sdc_theme_test.my-card',
       'sdc.sdc_theme_test_base.my-card-no-schema',
     ];
-    if (version_compare(\Drupal::VERSION, '11.4', '>=')) {
-      // Drupal 11.4 adds the `cva` and `input` example components to the
-      // `sdc_theme_test` theme.
-      $offset = (int) array_search('sdc.sdc_theme_test.bar', $expected, TRUE) + 1;
-      array_splice($expected, $offset, 0, [
-        'sdc.sdc_theme_test.cva',
-        'sdc.sdc_theme_test.input',
-      ]);
-    }
     self::assertSame($expected, $auto_created_components);
 
     // The `cva` and `input` example components ship with the `sdc_theme_test`
@@ -333,13 +327,12 @@ final class SingleDirectoryComponentTest extends JsonSchemaPropsComponentSourceB
     // sufficient, everything beyond that is covered by PropShapeRepositoryTest.
     // @see \Drupal\Tests\canvas\Kernel\PropShapeRepositoryTest::testPropShapesYieldWorkingStaticPropSources()
     // @see \Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase
-    $components = $this->componentStorage->loadMultiple($component_ids);
+    $components = Component::loadMultiple($component_ids);
     foreach ($components as $component_id => $component) {
       // Use reflection to test the private ::getDefaultStaticPropSource() method.
       \assert($component instanceof Component);
       $source = $component->getComponentSource();
       $private_method = new \ReflectionMethod($source, 'getDefaultStaticPropSource');
-      $private_method->setAccessible(TRUE);
       foreach (\array_keys($settings[$component_id]['prop_field_definitions']) as $prop) {
         $static_prop_source = $private_method->invoke($source, $prop, TRUE);
         $this->assertInstanceOf(StaticPropSource::class, $static_prop_source);
@@ -451,16 +444,41 @@ final class SingleDirectoryComponentTest extends JsonSchemaPropsComponentSourceB
     $inputs = [JsonSchemaPropsComponentSourceBase::EXPLICIT_INPUT_NAME => ['body' => $body]];
 
     $build = $source->renderComponent($inputs, $source->getSlotDefinitions(), 'test-uuid');
-    // Core >= 11.4.4 exposes a processed-text property's assets, so the filter's
-    // library reaches the component; older core cannot, so it is absent.
+    // Core exposes a processed-text property's assets, so the filter's library
+    // reaches the component.
     // @see \Drupal\text\TextProcessed::getAttachments()
-    // @todo Unconditionally execute the if branch and delete the else branch once Canvas depends on Drupal 11.4.4
-    if (is_a(TextProcessed::class, AttachmentsInterface::class, TRUE)) {
-      self::assertContains('filter/caption', $build['#attached']['library']);
-    }
-    else {
-      self::assertNotContains('filter/caption', $build['#attached']['library'] ?? []);
-    }
+    self::assertContains('filter/caption', $build['#attached']['library']);
+  }
+
+  /**
+   * An optional prop emptied to `''` renders; a required one fails validation.
+   *
+   * @see https://www.drupal.org/project/canvas/issues/3592347
+   * @see \Drupal\canvas\Validation\EmptyOptionalPropsComponentValidator
+   * @legacy-covers ::renderComponent
+   */
+  public function testRenderComponentWithEmptyOptionalProp(): void {
+    $this->generateComponentConfig();
+    $component = Component::load('sdc.canvas_test_sdc.my-cta');
+    self::assertInstanceOf(ComponentInterface::class, $component);
+    $source = $component->getComponentSource();
+    \assert($source instanceof SingleDirectoryComponent);
+    $render = function (array $props) use ($source): string {
+      $build = $source->renderComponent(
+        [JsonSchemaPropsComponentSourceBase::EXPLICIT_INPUT_NAME => \array_map(fn ($value) => new EvaluationResult($value), $props)],
+        $source->getSlotDefinitions(),
+        'test-uuid',
+      );
+      return (string) $this->renderer->renderInIsolation($build);
+    };
+
+    // `''` violates the optional `target` prop's `enum`.
+    self::assertStringContainsString('href="https://www.drupal.org"', $render(['text' => 'Press', 'href' => 'https://www.drupal.org', 'target' => '']));
+
+    // `''` violates the required `href` prop's `format: uri`.
+    $this->expectException(RuntimeError::class);
+    $this->expectExceptionMessage('[canvas_test_sdc:my-cta/href] Invalid URL format. The provided value is: "".');
+    $render(['text' => 'Press', 'href' => '']);
   }
 
   /**
@@ -474,7 +492,10 @@ final class SingleDirectoryComponentTest extends JsonSchemaPropsComponentSourceB
   public function testRenderComponentLive(array $component_ids): void {
     $this->installEntitySchema('node');
     $this->installConfig('node');
-    $this->expectedDefaultComponentInstallCount++;
+    // Node's syndicate block becomes a Component. Drupal 12 removed it.
+    if (class_exists('Drupal\node\Plugin\Block\SyndicateBlock')) {
+      $this->expectedDefaultComponentInstallCount++;
+    }
     $this->createContentType(['type' => 'article']);
     $this->assertNotEmpty($component_ids);
 
@@ -1670,7 +1691,7 @@ HTML
   protected function generateCrashTestDummyComponentTree(string $component_id, array $inputs, bool $assertCount = TRUE): ComponentTreeItemList {
     if (str_starts_with($component_id, 'sdc.canvas_broken_sdcs.')) {
       // This component needs an extra module.
-      $this->assertCount($this->expectedDefaultComponentInstallCount, $this->componentStorage->loadMultiple());
+      $this->assertCount($this->expectedDefaultComponentInstallCount, Component::loadMultiple());
       \Drupal::service(ModuleInstallerInterface::class)->install(['canvas_broken_sdcs']);
 
       // Now call the parent, but don't assert the count of components, as we've

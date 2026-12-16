@@ -111,6 +111,7 @@ export const normalizeError = (
  */
 const LOCALLY_HANDLED_ENDPOINTS = new Set([
   'createSlotField',
+  'setFrontends',
   'transitionWorkspaceStatus',
   'scheduleWorkspacePublish',
   'unscheduleWorkspacePublish',

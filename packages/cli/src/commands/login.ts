@@ -3,12 +3,7 @@ import open from 'open';
 import * as p from '@clack/prompts';
 import { removeTokenEntry, setTokenEntry } from '@drupal-canvas/auth';
 
-import {
-  getConfig,
-  getDefaultScope,
-  promptForConfig,
-  setConfig,
-} from '../config.js';
+import { getConfig, promptForConfig, setConfig } from '../config.js';
 import {
   DEFAULT_CALLBACK_PORT,
   deriveCodeChallenge,
@@ -26,10 +21,14 @@ import {
 
 import type { Command } from 'commander';
 
+/** @see ../../../../modules/canvas_oauth/recipes/cli_setup/content/consumer/cli-login.yml */
+const DEFAULT_LOGIN_CLIENT_ID = 'cli-login';
+
 interface LoginOptions {
   siteUrl?: string;
   port?: string;
   clientId?: string;
+  scope?: string;
 }
 
 interface LogoutOptions {
@@ -69,6 +68,10 @@ export function loginCommand(program: Command): void {
       `Local callback port (default: ${String(DEFAULT_CALLBACK_PORT)})`,
     )
     .option('--client-id <id>', 'OAuth client ID (overrides auto-discovery)')
+    .option(
+      '--scope <scopes>',
+      'OAuth scopes to authorize (overrides discovery)',
+    )
     .action(async (options: LoginOptions) => {
       printCommandIntro('login');
 
@@ -78,7 +81,7 @@ export function loginCommand(program: Command): void {
       } else if (!getConfig().siteUrl) {
         await promptForConfig('siteUrl');
       }
-      const siteUrl = getConfig().siteUrl!;
+      const { siteUrl, clientId: configuredClientId } = getConfig();
 
       const port = options.port
         ? parseInt(options.port, 10)
@@ -87,31 +90,35 @@ export function loginCommand(program: Command): void {
 
       const spinner = p.spinner();
 
-      // Discover OAuth endpoints and client ID.
+      // Discover OAuth endpoints and advertised configuration.
       spinner.start('Discovering OAuth configuration');
       let discovered;
       try {
-        discovered = await discoverAuth(siteUrl, options.clientId);
+        discovered = await discoverAuth(siteUrl);
       } catch (error) {
-        spinner.stop('Discovery failed', 2);
+        spinner.error('Discovery failed');
         reportLoginFailure('Discovery failed', error);
       }
-      spinner.stop('OAuth configuration discovered', 0);
+      spinner.stop('OAuth configuration discovered');
 
       // Generate PKCE and state.
       const codeVerifier = generateCodeVerifier();
       const codeChallenge = deriveCodeChallenge(codeVerifier);
       const state = generateState();
 
+      const clientId =
+        options.clientId ??
+        (configuredClientId || discovered.clientId || DEFAULT_LOGIN_CLIENT_ID);
       const scope =
-        discovered.scopesSupported !== undefined
-          ? discovered.scopesSupported.join(' ')
-          : getDefaultScope(false);
+        options.scope ??
+        process.env.CANVAS_SCOPE ??
+        discovered.scopesSupported?.join(' ') ??
+        '';
 
       // Build authorization URL.
       const authUrl = new URL(discovered.authorizationEndpoint);
       authUrl.searchParams.set('response_type', 'code');
-      authUrl.searchParams.set('client_id', discovered.clientId);
+      authUrl.searchParams.set('client_id', clientId);
       authUrl.searchParams.set('redirect_uri', redirectUri);
       authUrl.searchParams.set('scope', scope);
       authUrl.searchParams.set('state', state);
@@ -138,12 +145,12 @@ export function loginCommand(program: Command): void {
       try {
         callbackResult = await callbackPromise;
       } catch (error) {
-        spinner.stop('Authorization failed', 2);
+        spinner.error('Authorization failed');
         reportLoginFailure('Authorization failed', error);
       }
 
       if (callbackResult.state !== state) {
-        spinner.stop('State mismatch', 2);
+        spinner.error('State mismatch');
         reportLoginFailure(
           'State mismatch',
           'OAuth state mismatch — possible CSRF. Please try again.',
@@ -158,11 +165,11 @@ export function loginCommand(program: Command): void {
           tokenEndpoint: discovered.tokenEndpoint,
           code: callbackResult.code,
           redirectUri,
-          clientId: discovered.clientId,
+          clientId,
           codeVerifier,
         });
       } catch (error) {
-        spinner.stop('Token exchange failed', 2);
+        spinner.error('Token exchange failed');
         reportLoginFailure('Token exchange failed', error);
       }
 
@@ -173,11 +180,11 @@ export function loginCommand(program: Command): void {
         expiresAt: tokens.expiresIn
           ? Date.now() + tokens.expiresIn * 1000
           : undefined,
-        clientId: discovered.clientId,
+        clientId,
         tokenEndpoint: discovered.tokenEndpoint,
       });
 
-      spinner.stop('Logged in successfully', 0);
+      spinner.stop('Logged in successfully');
       p.log.success(`Credentials stored for ${chalk.cyan(siteUrl)}`);
       p.outro('Run `canvas push` or `canvas pull` to get started.');
     });

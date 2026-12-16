@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Drupal\canvas\Controller;
 
 use Drupal\canvas\AutoSave\AutoSaveManager;
+use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave;
 use Drupal\canvas\Entity\AssetLibrary;
 use Drupal\canvas\Entity\BrandKit;
 use Drupal\canvas\Entity\EntityConstraintViolationList;
 use Drupal\canvas\Entity\JavaScriptComponent;
-use Drupal\canvas\Exception\Workspace\WorkspaceConflictException;
 use Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException;
 use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItem;
 use Drupal\canvas\Validation\ConstraintPropertyPathTranslatorTrait;
@@ -31,6 +31,7 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\StringTranslation\PluralTranslatableMarkup;
 use Drupal\Core\StringTranslation\TranslatableMarkup;
 use Drupal\Core\Utility\Error;
+use Drupal\workspaces\WorkspaceInterface;
 use Drupal\workspaces\WorkspacePublishException;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
@@ -231,14 +232,12 @@ final class ApiAutoSaveController extends ApiControllerBase {
     $selection = self::getSelection($body);
     $active_id = $this->workspaceAutoSave->getStagingWorkspaceId();
     $workspace_id = $body['workspace'];
-    /** @var \Drupal\workspaces\WorkspaceInterface|null $workspace */
-    $workspace = $this->entityTypeManager->getStorage('workspace')->load($workspace_id);
-    if ($workspace === NULL) {
-      throw WorkspaceConflictException::noLongerExists($workspace_id);
-    }
-    if ($workspace_id !== $active_id) {
-      throw WorkspaceConflictException::notActive($workspace_id, $active_id);
-    }
+    $workspace_storage = $this->entityTypeManager->getStorage('workspace');
+    AutoSaveWorkspace::checkNamedWorkspace($workspace_id, $active_id, $workspace_storage);
+    // The staging workspace exists: negotiation loaded the active one, and
+    // Main can't be deleted.
+    $workspace = $workspace_storage->load($workspace_id);
+    \assert($workspace instanceof WorkspaceInterface);
 
     $publish_access = $workspace->access('publish', $this->currentUser, return_as_object: TRUE);
     if (!$publish_access->isAllowed()) {

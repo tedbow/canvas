@@ -59,8 +59,8 @@ final class WorkspaceReviewPermissions implements ContainerInjectionInterface {
       foreach ($workflow->getTypePlugin()->getTransitions() as $transition) {
         $permissions[self::transitionPermission((string) $workflow->id(), (string) $transition->id())] = [
           'title' => $this->t('%workflow workflow: use %transition transition', [
-            '%workflow' => $workflow->label(),
-            '%transition' => $transition->label(),
+            '%workflow' => (string) $workflow->label(),
+            '%transition' => (string) $transition->label(),
           ]),
           'dependencies' => [
             $workflow->getConfigDependencyKey() => [$workflow->getConfigDependencyName()],

@@ -93,6 +93,7 @@ describe('Drupal preview behavior', () => {
             frontendBasePath,
             frontendOrigin: 'https://frontend.example',
             previewUrl: `https://frontend.example${frontendBasePath}${path}${query}${contextQuery}`,
+            stagingWorkspaceId: 'campaign',
           },
         },
       });
@@ -128,9 +129,12 @@ describe('Drupal preview behavior', () => {
           ),
           expect.objectContaining({
             method: 'POST',
+            // The mint route requires the workspace the page was rendered in.
+            // @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
             headers: {
               Accept: 'application/json',
               'X-CSRF-Token': 'csrf-token',
+              'X-Canvas-Workspace': 'campaign',
             },
           }),
         );

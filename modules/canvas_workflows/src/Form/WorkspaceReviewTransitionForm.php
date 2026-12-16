@@ -41,7 +41,7 @@ final class WorkspaceReviewTransitionForm extends FormBase implements WorkspaceS
   private const string BUILT_STATE_KEY = 'canvas_workflows_review_state';
 
   public function __construct(
-    private WorkspaceReview $workspaceReview,
+    protected WorkspaceReview $workspaceReview,
   ) {}
 
   /**

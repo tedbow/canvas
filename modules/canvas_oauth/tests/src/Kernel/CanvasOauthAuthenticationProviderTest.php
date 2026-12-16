@@ -15,7 +15,6 @@ use Drupal\Core\Routing\RouteObjectInterface;
 use Drupal\Core\Routing\RouteProviderInterface;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\InputBag;
@@ -56,7 +55,7 @@ class CanvasOauthAuthenticationProviderTest extends CanvasKernelTestBase {
   }
 
   /**
-   * Data provider for testing authentication provider logic on all Canvas routes.
+   * Cases for testApplies(), covering all Canvas routes.
    *
    * @return array<int, array{
    *   0: string,
@@ -67,7 +66,7 @@ class CanvasOauthAuthenticationProviderTest extends CanvasKernelTestBase {
    *   - Index 1: Route parameters
    *   - Index 2: Expected result of applies() method
    */
-  public static function dataProviderRoutes(): array {
+  public static function routeCases(): array {
     $generate_per_config_entity_type_test_case = function (string $config_entity_type_id, bool $expected_applies): array {
       return [
         ['canvas.api.config.delete', ['canvas_config_entity_type_id' => $config_entity_type_id], $expected_applies],
@@ -135,10 +134,50 @@ class CanvasOauthAuthenticationProviderTest extends CanvasKernelTestBase {
   /**
    * Tests whether the authentication provider applies to a route.
    *
+   * The cases run in one test, as each Kernel test pays ~3s for its setUp(),
+   * while checking one route takes milliseconds.
+   *
    * @legacy-covers ::applies
    */
-  #[DataProvider('dataProviderRoutes')]
-  public function testApplies(string $route_name, array $parameters, bool $expected_apply): void {
+  public function testApplies(): void {
+    foreach (self::routeCases() as [$route_name, $parameters, $expected_apply]) {
+      $this->assertApplies($route_name, $parameters, $expected_apply);
+    }
+  }
+
+  /**
+   * Tests that the provider handles only headless frontend management routes.
+   */
+  public function testAppliesToHeadlessRoutes(): void {
+    $this->enableModules(['custom_elements', 'canvas_headless']);
+    $this->authProvider = $this->container->get(CanvasOauthAuthenticationProvider::class);
+    foreach ([
+      'frontends.get' => TRUE,
+      'frontends.post' => TRUE,
+      'frontends.delete' => TRUE,
+      'frontends.patch' => FALSE,
+      'assertion' => FALSE,
+      'renew' => FALSE,
+      'component_sync.start' => FALSE,
+      'component_sync.complete' => FALSE,
+      'component_sync.fail' => FALSE,
+    ] as $route => $expected_apply) {
+      $this->assertApplies('canvas_headless.' . $route, [], $expected_apply);
+    }
+  }
+
+  /**
+   * Checks provider applicability with and without a bearer token.
+   *
+   * @param string $route_name
+   *   The route name.
+   * @param array<string, string> $parameters
+   *   The route parameters.
+   * @param bool $expected_apply
+   *   Whether the provider should apply when a bearer token is present.
+   */
+  private function assertApplies(string $route_name, array $parameters, bool $expected_apply): void {
+    $case = \sprintf('%s %s', $route_name, \json_encode($parameters));
     $route = new Route($this->container->get(RouteProviderInterface::class)->getRouteByName($route_name)->getPath());
     $request = new Request();
     $request->attributes->set(RouteObjectInterface::ROUTE_NAME, $route_name);
@@ -147,14 +186,14 @@ class CanvasOauthAuthenticationProviderTest extends CanvasKernelTestBase {
 
     $this->assertFalse(
       $this->authProvider->applies($request),
-      'The authentication provider should NOT apply without an access token.'
+      "$case: the authentication provider should NOT apply without an access token."
     );
 
     $request->headers->set('Authorization', 'Bearer token-123');
-    $this->assertEquals(
-      $this->authProvider->applies($request),
+    $this->assertSame(
       $expected_apply,
-      $expected_apply ? 'The authentication provider should apply' : 'The authentication provider should NOT apply'
+      $this->authProvider->applies($request),
+      $expected_apply ? "$case: the authentication provider should apply." : "$case: the authentication provider should NOT apply."
     );
   }
 

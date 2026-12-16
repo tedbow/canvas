@@ -116,6 +116,11 @@ class CanvasHeadlessHooks {
       Page::CREATE_PERMISSION,
       Page::EDIT_PERMISSION,
       Page::DELETE_PERMISSION,
+      // Core checks view access as the token account whenever the preview
+      // workspace is activated or a render switches back into it.
+      // @see \Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber
+      'view own workspace',
+      'view any workspace',
     ];
     // Per-bundle revision viewing, for editors who hold it instead of the
     // site-wide permission. The node module is optional here, hence the

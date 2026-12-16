@@ -12,6 +12,7 @@ use Drupal\canvas\Entity\Component;
 use Drupal\canvas\Entity\ComponentTreeEntityInterface;
 use Drupal\canvas\Exception\SubtreeInjectionException;
 use Drupal\canvas\HydratedTree;
+use Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase;
 use Drupal\canvas\Plugin\Validation\Constraint\ComponentTreeStructureConstraint;
 use Drupal\Component\Graph\Graph;
 use Drupal\Component\Plugin\DependentPluginInterface;
@@ -23,9 +24,11 @@ use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Entity\Plugin\DataType\EntityAdapter;
 use Drupal\Core\Field\FieldItemList;
 use Drupal\Core\Form\EnforcedResponseException;
+use Drupal\Core\Form\Exception\BrokenPostRequestException;
 use Drupal\Core\Form\FormAjaxException;
 use Drupal\Core\Render\Markup;
 use Drupal\Core\Render\RenderableInterface;
+use Twig\Error\RuntimeError;
 
 /**
  * A component tree: a list item class for ComponentTreeItem.
@@ -104,6 +107,25 @@ final class ComponentTreeItemList extends FieldItemList implements RenderableInt
       $changed = $item->replacePropValue($ref, $old_value, $new_value) || $changed;
     }
     return $changed;
+  }
+
+  /**
+   * Replaces the inputs a content-defined tree may not hold with static values.
+   *
+   * @param \Drupal\Core\Entity\FieldableEntityInterface $host_entity
+   *   The entity to evaluate the replaced prop sources for.
+   *
+   * @see \Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItem::PROP_SOURCE_TYPES_FORBIDDEN_IN_CONTENT
+   * @see \Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase::replaceInputsWithStaticValues()
+   */
+  public function replaceLinkedInputsWithStaticValues(FieldableEntityInterface $host_entity): void {
+    foreach ($this as $item) {
+      \assert($item instanceof ComponentTreeItem);
+      $source = $item->getComponent()?->getComponentSource();
+      if ($source instanceof JsonSchemaPropsComponentSourceBase && $source->requiresExplicitInput()) {
+        $item->setInput($source->replaceInputsWithStaticValues($item, $host_entity));
+      }
+    }
   }
 
   /**
@@ -455,10 +477,22 @@ final class ComponentTreeItemList extends FieldItemList implements RenderableInt
           ];
         }
         // @todo Remove when https://www.drupal.org/i/2367555 is fixed.
-        catch (EnforcedResponseException | FormAjaxException $e) {
+        catch (EnforcedResponseException | FormAjaxException | BrokenPostRequestException $e) {
+          // @see \Drupal\canvas\Element\RenderSafeComponentContainer::renderComponent()
           throw $e;
         }
         catch (\Throwable $e) {
+          // Twig wraps exceptions thrown while rendering a template in a
+          // RuntimeError. Unwrap the form control-flow exceptions rethrown
+          // above, so that Ajax form submissions keep working in component
+          // slots.
+          // @todo Remove when https://www.drupal.org/i/2367555 is fixed.
+          if ($e instanceof RuntimeError) {
+            $previous = $e->getPrevious();
+            if ($previous instanceof EnforcedResponseException || $previous instanceof FormAjaxException || $previous instanceof BrokenPostRequestException) {
+              throw $previous;
+            }
+          }
           // @todo Remove all the wrapping-in-RenderSafeComponentContainer complexity and make ComponentSourceInterface::renderComponent() for that instead in https://www.drupal.org/i/3521041
           $build[$component_subtree_uuid][$component_instance_uuid] = RenderSafeComponentContainer::handleComponentException(
             $e,

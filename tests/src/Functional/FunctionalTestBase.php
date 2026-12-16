@@ -6,6 +6,7 @@ namespace Drupal\Tests\canvas\Functional;
 
 use Drupal\canvas\AutoSave\Workspace\AutoSaveWorkspace;
 use Drupal\canvas\EventSubscriber\LanguageConfigOverrideSchemaChecker;
+use Drupal\Component\Serialization\Yaml;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
@@ -15,7 +16,6 @@ use Drupal\Tests\BrowserTestBase;
 use Drupal\Tests\canvas\Traits\CanvasFieldCreationTrait;
 use Drupal\Tests\TestFileCreationTrait;
 use PHPUnit\Framework\Attributes\Group;
-use Symfony\Component\Yaml\Yaml;
 
 /**
  * Base class for functional tests of Canvas, ensures OpenAPI validation is active.
@@ -61,6 +61,16 @@ abstract class FunctionalTestBase extends BrowserTestBase {
   /**
    * {@inheritdoc}
    *
+   * Before Drupal 12, the testing install profile installed these modules.
+   */
+  protected static $modules = [
+    'page_cache',
+    'dynamic_page_cache',
+  ];
+
+  /**
+   * {@inheritdoc}
+   *
    * Registers LanguageConfigOverrideSchemaChecker analogously to how
    * FunctionalTestSetupTrait::prepareSettings() registers ConfigSchemaChecker:
    * by injecting it into the test site's services.yml.
@@ -73,7 +83,7 @@ abstract class FunctionalTestBase extends BrowserTestBase {
 
     if ($this->strictConfigSchema) {
       $filename = $this->siteDirectory . '/services.yml';
-      $services = Yaml::parse((string) file_get_contents($filename));
+      $services = Yaml::decode((string) file_get_contents($filename));
       // Only fires when the `language` module is installed, so safe to register
       // unconditionally (analogous to how ConfigSchemaChecker is registered).
       $services['services']['canvas.testing.language_config_override_schema_checker'] = [
@@ -81,7 +91,7 @@ abstract class FunctionalTestBase extends BrowserTestBase {
         'arguments' => ['@config.typed', '@config.factory'],
         'tags' => [['name' => 'event_subscriber']],
       ];
-      file_put_contents($filename, Yaml::dump($services));
+      file_put_contents($filename, Yaml::encode($services));
     }
   }
 

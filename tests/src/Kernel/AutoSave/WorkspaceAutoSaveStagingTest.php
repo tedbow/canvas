@@ -75,6 +75,7 @@ use Drupal\workspaces\WorkspaceManagerInterface;
 use Drupal\workspaces\WorkspacePublishException;
 use Drupal\workspaces\WorkspaceTrackerInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\DomCrawler\Crawler;
@@ -91,6 +92,7 @@ use Symfony\Component\Validator\ConstraintViolationList;
  */
 #[Group('canvas')]
 #[Group('canvas_auto_save')]
+#[RunTestsInSeparateProcesses]
 final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
 
   use ContentModerationTestTrait;
@@ -3141,19 +3143,22 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertSame(1, $sandbox['#finished']);
 
     self::assertFalse($violations->has('entity_test_mulrevpub:1:en'));
-    self::assertSame($bare, $violations->get($main . 'entity_test_mulrevpub:1:en'));
-    self::assertSame($already, $violations->get($main . 'entity_test_mulrevpub:2:en'));
+    // The re-keyed row holds the same violation list. This asserts equality
+    // rather than identity (assertSame) because PHP 8.5 unserializes the
+    // stored value into a new object, so it is no longer the same instance.
+    self::assertEquals($bare, $violations->get($main . 'entity_test_mulrevpub:1:en'));
+    self::assertEquals($already, $violations->get($main . 'entity_test_mulrevpub:2:en'));
     // The newer prefixed row wins over the stale bare row.
     self::assertFalse($violations->has('entity_test_mulrevpub:3:en'));
-    self::assertSame($newer, $violations->get($main . 'entity_test_mulrevpub:3:en'));
+    self::assertEquals($newer, $violations->get($main . 'entity_test_mulrevpub:3:en'));
     // A row of another workspace keeps its prefix.
-    self::assertSame($other, $violations->get('campaign:entity_test_mulrevpub:4:en'));
+    self::assertEquals($other, $violations->get('campaign:entity_test_mulrevpub:4:en'));
     self::assertFalse($violations->has($main . 'campaign:entity_test_mulrevpub:4:en'));
     self::assertFalse($violations->has($main . $main . 'entity_test_mulrevpub:2:en'));
 
     self::assertFalse($component_violations->has($component_uuid));
-    self::assertSame($bare, $component_violations->get($main . $component_uuid));
-    self::assertSame($other, $component_violations->get('campaign:' . $component_uuid));
+    self::assertEquals($bare, $component_violations->get($main . $component_uuid));
+    self::assertEquals($other, $component_violations->get('campaign:' . $component_uuid));
     self::assertFalse($component_violations->has($main . 'campaign:' . $component_uuid));
   }
 

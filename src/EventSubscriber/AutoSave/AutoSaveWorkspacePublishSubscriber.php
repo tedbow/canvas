@@ -15,6 +15,7 @@ use Drupal\canvas\Entity\StagedLanguageConfigOverride;
 use Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException;
 use Drupal\canvas\Plugin\Validation\Constraint\AutoSaveEntityConflictConstraint;
 use Drupal\canvas\Workspace\CanvasWorkspacePublisher;
+use Drupal\Component\Render\PlainTextOutput;
 use Drupal\Core\Config\ConfigManagerInterface;
 use Drupal\Core\Config\Entity\ConfigEntityInterface;
 use Drupal\Core\Entity\ContentEntityInterface;
@@ -196,10 +197,10 @@ final class AutoSaveWorkspacePublishSubscriber implements EventSubscriberInterfa
     }
     if ($entity instanceof ContentEntityInterface) {
       $violations = $entity->validate();
-      $form_violations = $this->autoSaveManager->getEntityFormViolations($entity);
-      foreach ($form_violations as $form_violation) {
-        $violations->add($form_violation);
-      }
+      // Add any stored form violations, dropping an entity violation that
+      // repeats a form violation's message for the same property.
+      // @todo Remove this in https://drupal.org/i/3505018
+      self::addFormViolations($violations, $this->autoSaveManager->getEntityFormViolations($entity));
       $conflict_violation = $this->conflictViolation($entity);
       if ($conflict_violation !== NULL) {
         $violations->add($conflict_violation);
@@ -218,6 +219,29 @@ final class AutoSaveWorkspacePublishSubscriber implements EventSubscriberInterfa
       return NULL;
     }
     return NULL;
+  }
+
+  /**
+   * Adds an entity's stored form violations to its entity violations.
+   *
+   * Form validation and entity validation can report the same error twice. If
+   * both report the same message for the same field, keep only the form error.
+   * Form errors are stored as plain-text messages without their constraint, so
+   * compare plain text, because entity messages may contain HTML.
+   *
+   * @see \Drupal\canvas\ClientDataToEntityConverter::setEntityFields()
+   *
+   * @todo Remove this in https://drupal.org/i/3505018
+   */
+  private static function addFormViolations(ConstraintViolationListInterface $violations, ConstraintViolationListInterface $form_violations): void {
+    foreach ($form_violations as $form_violation) {
+      foreach ($violations as $offset => $violation) {
+        if ($violation->getPropertyPath() === $form_violation->getPropertyPath() && PlainTextOutput::renderFromHtml((string) $violation->getMessage()) === (string) $form_violation->getMessage()) {
+          $violations->remove($offset);
+        }
+      }
+      $violations->add($form_violation);
+    }
   }
 
   /**

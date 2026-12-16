@@ -8,11 +8,12 @@ import {
 import {
   CANVAS_COMPONENT_PREVIEW_PATH,
   CANVAS_COMPONENT_PREVIEW_QUERY,
+  CANVAS_PATTERN_PREVIEW_QUERY,
   createHeadlessPreviewHost,
 } from '@drupal-canvas/headless-host';
 
 import { fetchCsrfToken, forgetCsrfToken } from '@/utils/csrf';
-import { getBaseUrl } from '@/utils/drupal-globals';
+import { getBaseUrl, getStagingWorkspaceId } from '@/utils/drupal-globals';
 
 import type { RefObject } from 'react';
 import type {
@@ -39,6 +40,8 @@ export interface HeadlessPreviewContext {
   language?: string;
   viewMode?: string;
   componentPreviewId?: string;
+  /** A saved pattern to render in the Library preview document. */
+  patternPreviewId?: string;
 }
 
 const WAITING_TEXT = 'Waiting for the preview to report its draft session…';
@@ -133,7 +136,9 @@ export function useHeadlessDraftSession(
 ): HeadlessDraftSession {
   const { frontendUrl, frontendOrigin, draftUrl, assertionUrl } = settings;
   const mainPreviewOwnerRef = useRef(Symbol('canvas-headless-main-preview'));
-  const isComponentPreview = Boolean(previewContext?.componentPreviewId);
+  const isComponentPreview = Boolean(
+    previewContext?.componentPreviewId || previewContext?.patternPreviewId,
+  );
   const subscribeToCurrentMainPreview = useCallback(
     (listener: () => void) => subscribeToMainPreview(draftUrl, listener),
     [draftUrl],
@@ -157,6 +162,7 @@ export function useHeadlessDraftSession(
     previewContext?.viewMode,
     previewContext?.language,
     previewContext?.componentPreviewId,
+    previewContext?.patternPreviewId,
   ]);
   const [statusText, setStatusText] = useState(WAITING_TEXT);
   const [geometry, setGeometry] = useState<CanvasGeometry[]>([]);
@@ -178,14 +184,19 @@ export function useHeadlessDraftSession(
       Object.entries(params).forEach(([name, value]) =>
         url.searchParams.set(name, value),
       );
-      const post = async () =>
-        fetch(url, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'X-CSRF-Token': await fetchCsrfToken(baseUrl),
-          },
+      const post = async () => {
+        const headers = new Headers({
+          Accept: 'application/json',
+          'X-CSRF-Token': await fetchCsrfToken(baseUrl),
         });
+        // The assertion carries the workspace this page was loaded with.
+        // @see \Drupal\canvas\EventSubscriber\WorkspaceRequestSubscriber
+        const stagingWorkspaceId = getStagingWorkspaceId();
+        if (stagingWorkspaceId) {
+          headers.set('X-Canvas-Workspace', stagingWorkspaceId);
+        }
+        return fetch(url, { method: 'POST', headers });
+      };
       let response = await post();
       // The cached CSRF token is stale if the session changed. Drupal rejects
       // the request before handling it, so it is safe to send again.
@@ -264,14 +275,22 @@ export function useHeadlessDraftSession(
     if (viewportHeightRef.current !== undefined) {
       host.setViewportHeight(viewportHeightRef.current);
     }
-    if (previewContext?.componentPreviewId) {
+    if (isComponentPreview) {
+      // Components and patterns share the frontend's preview document.
       const previewUrl = new URL(
         `${frontendUrl}${CANVAS_COMPONENT_PREVIEW_PATH}`,
       );
-      previewUrl.searchParams.set(
-        CANVAS_COMPONENT_PREVIEW_QUERY,
-        previewContext.componentPreviewId,
-      );
+      if (previewContext?.componentPreviewId) {
+        previewUrl.searchParams.set(
+          CANVAS_COMPONENT_PREVIEW_QUERY,
+          previewContext.componentPreviewId,
+        );
+      } else if (previewContext?.patternPreviewId) {
+        previewUrl.searchParams.set(
+          CANVAS_PATTERN_PREVIEW_QUERY,
+          previewContext.patternPreviewId,
+        );
+      }
       host.attach(previewUrl.toString());
     } else {
       void host.activate({
@@ -307,6 +326,7 @@ export function useHeadlessDraftSession(
     previewContext?.viewMode,
     previewContext?.language,
     previewContext?.componentPreviewId,
+    previewContext?.patternPreviewId,
     sessionKey,
   ]);
 

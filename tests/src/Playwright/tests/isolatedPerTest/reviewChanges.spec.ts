@@ -4,6 +4,13 @@ import { isolatedPerTest as test } from '../../fixtures/test.js';
 
 import type { Locator, Page } from '@playwright/test';
 
+// Worker-scoped options cannot be set per describe block. Conflict detection is
+// installed for the whole file and uninstalled where it must be disabled.
+test.use({
+  modules: ['canvas_dev_cd'],
+  enableTestExtensions: true,
+});
+
 type PendingResponse = {
   data?: Record<
     string,
@@ -90,11 +97,6 @@ const keepOldVersion = async (page: Page, entityId: number) => {
 };
 
 test.describe('Review selected changes', () => {
-  test.use({
-    modules: ['canvas_dev_cd'],
-    enableTestExtensions: true,
-  });
-
   test('reviews a Page change before discarding or publishing', async ({
     page,
     drupal,
@@ -277,9 +279,9 @@ test.describe('Review selected changes', () => {
     await page.getByLabel('Title').fill('Article One');
     await page.getByLabel('Save as').selectOption('published');
     await page.getByRole('button', { name: 'Save' }).click();
-    await expect(
-      page.getByRole('contentinfo', { name: 'Status message' }),
-    ).toContainText('Article One has been created.');
+    await expect(page.locator('[data-drupal-messages]')).toContainText(
+      'Article One has been created.',
+    );
     await drupal.addPermissions({
       role: 'editor',
       permissions: [
@@ -316,8 +318,10 @@ test.describe('Review selected changes', () => {
 });
 
 test.describe('Review selected changes disabled', () => {
-  test.use({
-    enableTestExtensions: true,
+  test.beforeEach(async ({ drupal }) => {
+    await drupal.loginAsAdmin();
+    await drupal.uninstallModules(['canvas_dev_cd']);
+    await drupal.logout();
   });
 
   test('hides side-by-side review actions and redirects direct review visits when conflict detection is disabled', async ({

@@ -8,7 +8,7 @@ use Drupal\canvas\Entity\ContentTemplate;
 use Drupal\canvas\Hook\ContentTemplateHooks;
 use Drupal\Core\Config\Entity\ConfigEntityInterface;
 use Drupal\Core\Entity\Display\EntityViewDisplayInterface;
-use Drupal\Core\Entity\EntityStorageInterface;
+use Drupal\Core\Entity\Entity\EntityViewDisplay;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\entity_test\EntityTestHelper;
@@ -76,20 +76,6 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
   protected $defaultTheme = 'claro';
 
   /**
-   * The entity view display storage.
-   *
-   * @var \Drupal\Core\Entity\EntityStorageInterface
-   */
-  protected EntityStorageInterface $viewDisplayStorage;
-
-  /**
-   * The content template storage.
-   *
-   * @var \Drupal\Core\Entity\EntityStorageInterface
-   */
-  protected EntityStorageInterface $contentTemplateStorage;
-
-  /**
    * The currently logged in user.
    *
    * @var \Drupal\user\UserInterface
@@ -101,15 +87,11 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
-    $entityTypeManager = $this->container->get(EntityTypeManagerInterface::class);
-    $this->viewDisplayStorage = $entityTypeManager->getStorage('entity_view_display');
-    $this->contentTemplateStorage = $entityTypeManager->getStorage(ContentTemplate::ENTITY_TYPE_ID);
 
     $currentUser = $this->drupalCreateUser([
       'administer content types',
       'administer node display',
     ]);
-    \assert($currentUser instanceof UserInterface);
     $this->currentUser = $currentUser;
     $this->drupalLogin($this->currentUser);
 
@@ -132,7 +114,7 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
   #[TestWith(['article', 'teaser', 'Teaser'])]
   public function testViewModeTabVisibilityWithContentTemplate(string $bundle, string $view_mode_id, string $view_mode_label): void {
     $this->createNodeType(['type' => $bundle]);
-    $this->createViewDisplay($bundle, $view_mode_id);
+    self::createViewDisplay($bundle, $view_mode_id);
 
     // Test 1: No template exists - should show default tabs only.
     $crawler = $this->getManageDisplayPageCrawler($bundle);
@@ -140,7 +122,7 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
     $this->assertTemplateLinkCount($crawler, 0, 'The template link should not exist.');
 
     // Test 2: Template exists but is disabled - should still show default tab.
-    $template = $this->createContentTemplate($bundle, $view_mode_id);
+    $template = self::createContentTemplate($bundle, $view_mode_id);
     $crawler = $this->getManageDisplayPageCrawler($bundle);
     $this->assertDefaultTabsOnly($crawler);
     $this->assertTemplateLinkCount($crawler, 0, 'The template link should not exist.');
@@ -152,11 +134,8 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
     // permission).
     $this->assertTabsCount($crawler,
       message: 'Only non-view-mode tabs should be visible when the template is enabled without permission.',
-      expected_count: version_compare(\Drupal::VERSION, '11.4', '>=')
-        // On Drupal >= 11.4 the "Overview" tab also remains, so 2 tabs render.
-        ? 2
-        // On Drupal < 11.4 only the "Default" tab remains — a single tab, so the tabs container is not rendered at all.
-        : 0
+      // The "Default" and "Overview" tabs remain.
+      expected_count: 2,
     );
     $this->assertViewModeTabDoesNotExist($crawler, $view_mode_label);
 
@@ -215,13 +194,13 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
     $this->resetAll();
 
     // Refresh storage after module installation.
-    $this->viewDisplayStorage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_view_display');
+    $view_display_storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_view_display');
 
     $this->createNodeType(['type' => $bundle]);
-    $this->createViewDisplay($bundle, 'teaser');
+    self::createViewDisplay($bundle, 'teaser');
 
     // Enable Layout Builder on the teaser view mode.
-    $teaser_display = $this->viewDisplayStorage->load("node.$bundle.teaser");
+    $teaser_display = $view_display_storage->load("node.$bundle.teaser");
     \assert($teaser_display instanceof LayoutBuilderEntityViewDisplay);
     $teaser_display->enableLayoutBuilder()
       ->setOverridable()
@@ -237,7 +216,7 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
     // access to Layout Builder's routes, which use the same access check as the
     // Field UI view display routes.
     // @see \Drupal\layout_builder\Plugin\SectionStorage\DefaultsSectionStorage::buildRoutes()
-    $this->createContentTemplate($bundle, 'teaser', TRUE);
+    self::createContentTemplate($bundle, 'teaser', TRUE);
     $layout_path = "admin/structure/types/manage/$bundle/display/teaser/layout";
     // 1. Without the template permission, but with "administer node display".
     $this->drupalCreateRole(['configure any layout'], 'layout_admin');
@@ -246,7 +225,6 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
     $this->assertSession()->statusCodeEquals(200);
     // 2. With the template permission, but without "administer node display".
     $template_admin = $this->drupalCreateUser();
-    \assert($template_admin instanceof UserInterface);
     $template_admin->addRole('layout_admin')->addRole('canvas_template_admin')->save();
     $this->drupalLogin($template_admin);
     $this->drupalGet($layout_path);
@@ -265,18 +243,17 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
       'administer account settings',
       'administer user display',
     ]);
-    \assert($account instanceof UserInterface);
     $account->addRole('canvas_template_admin')->save();
     $this->drupalLogin($account);
 
-    $this->viewDisplayStorage->create([
+    EntityViewDisplay::create([
       'targetEntityType' => 'user',
       'bundle' => 'user',
       'mode' => 'compact',
       'status' => TRUE,
     ])->save();
 
-    $template = $this->contentTemplateStorage->create([
+    $template = ContentTemplate::create([
       'id' => 'user.user.compact',
       'content_entity_type_id' => 'user',
       'content_entity_type_bundle' => 'user',
@@ -315,19 +292,18 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
       'administer entity_test display',
       'administer entity_test fields',
     ]);
-    \assert($account instanceof UserInterface);
     $account->addRole('canvas_template_admin')->save();
     $this->drupalLogin($account);
 
     EntityTestHelper::createBundle('plugin_bundle', 'Plugin bundle', 'entity_test');
-    $this->viewDisplayStorage->create([
+    EntityViewDisplay::create([
       'targetEntityType' => 'entity_test',
       'bundle' => 'plugin_bundle',
       'mode' => 'full',
       'status' => TRUE,
     ])->save();
 
-    $template = $this->contentTemplateStorage->create([
+    $template = ContentTemplate::create([
       'id' => 'entity_test.plugin_bundle.full',
       'content_entity_type_id' => 'entity_test',
       'content_entity_type_bundle' => 'plugin_bundle',
@@ -360,12 +336,12 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
   /**
    * Creates a view display for the given bundle and view mode.
    */
-  private function createViewDisplay(string $bundle, string $view_mode_id): void {
+  private static function createViewDisplay(string $bundle, string $view_mode_id): void {
     $view_display_id = "node.$bundle.$view_mode_id";
-    $view_display = $this->viewDisplayStorage->load($view_display_id);
+    $view_display = EntityViewDisplay::load($view_display_id);
 
     if (!$view_display instanceof EntityViewDisplayInterface) {
-      $this->viewDisplayStorage->create([
+      EntityViewDisplay::create([
         'targetEntityType' => 'node',
         'bundle' => $bundle,
         'mode' => $view_mode_id,
@@ -377,8 +353,8 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
   /**
    * Creates a content template.
    */
-  private function createContentTemplate(string $bundle, string $view_mode_id, bool $enabled = FALSE): ConfigEntityInterface {
-    $template = $this->contentTemplateStorage->create([
+  private static function createContentTemplate(string $bundle, string $view_mode_id, bool $enabled = FALSE): ConfigEntityInterface {
+    $template = ContentTemplate::create([
       'id' => "node.$bundle.$view_mode_id",
       'content_entity_type_id' => 'node',
       'content_entity_type_bundle' => $bundle,
@@ -417,13 +393,7 @@ final class CanvasTemplateDisplayTest extends BrowserTestBase {
    * Asserts that only the default tabs are present.
    */
   private function assertDefaultTabsOnly(Crawler $crawler): void {
-    $expected = version_compare(\Drupal::VERSION, '11.4', '>=')
-      // 2 per-view-mode tabs (Default + the tested view mode), plus the
-      // "Overview" tab.
-      ? 3
-      // 2 per-view-mode tabs (Default + the tested view mode).
-      : 2;
-    $this->assertTabsCount($crawler, $expected, 'There should be the 2 default view mode tabs (Default + tested view mode), plus the "Overview" tab on Drupal >= 11.4.');
+    $this->assertTabsCount($crawler, 3, 'There should be the 2 default view mode tabs (Default + tested view mode), plus the "Overview" tab.');
   }
 
   /**

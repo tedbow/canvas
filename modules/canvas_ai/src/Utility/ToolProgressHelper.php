@@ -10,7 +10,7 @@ use Symfony\Component\Yaml\Yaml;
 /**
  * Builds the progress lines for tool calls an agent made without narrating.
  *
- * @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::getAiProgress()
+ * @see \Drupal\canvas_ai\Controller\CanvasBuilder::getAiProgress()
  */
 final class ToolProgressHelper {
 
@@ -36,6 +36,9 @@ final class ToolProgressHelper {
         return NULL;
       }
       try {
+        // Not core's Yaml::decode(): its flags also parse PHP constants and
+        // custom tags, which YAML from the model must not use.
+        // @phpstan-ignore drupal.symfonyYamlParse
         self::collectComponentIds(Yaml::parse($operation['components']), $component_ids);
       }
       catch (ParseException) {

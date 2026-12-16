@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
+import { getDrupalSettings } from '@/utils/drupal-globals';
+
 import { useHeadlessDraftSession } from './useHeadlessDraftSession';
 
 import type { RefObject } from 'react';
@@ -88,6 +90,39 @@ describe('useHeadlessDraftSession', () => {
       expect(sentTokens).toEqual(['stale-token', 'new-token']);
       preview.unmount();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('names the page’s staging workspace when fetching an assertion', async () => {
+    (getDrupalSettings().canvas as any).workspaces = {
+      stagingWorkspaceId: 'campaign',
+    };
+    const sentWorkspaces: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith('session/token')) {
+          return new Response('token');
+        }
+        sentWorkspaces.push(
+          new Headers(init?.headers).get('X-Canvas-Workspace'),
+        );
+        return Response.json({ assertion: 'signed' });
+      }),
+    );
+    try {
+      const iframeRef = { current: document.createElement('iframe') };
+      const preview = renderHook(() =>
+        useHeadlessDraftSession(iframeRef, settings, 'canvas_page', '7'),
+      );
+      await expect(hostAssertionFetchers[0]({ entity: '7' })).resolves.toBe(
+        'signed',
+      );
+      expect(sentWorkspaces).toEqual(['campaign']);
+      preview.unmount();
+    } finally {
+      delete (getDrupalSettings().canvas as any).workspaces;
       vi.unstubAllGlobals();
     }
   });

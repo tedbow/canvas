@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace Drupal\canvas_headless\PageCache;
 
-use Drupal\canvas_headless\Controller\CanvasEntityController;
-use Drupal\canvas_headless\StackMiddleware\CanvasContentApiRequest;
+use Drupal\canvas_headless\CanvasContentApiRequestMatcher;
 use Drupal\Core\PageCache\RequestPolicyInterface;
-use Drupal\Core\PathProcessor\InboundPathProcessorInterface;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
@@ -23,25 +21,15 @@ use Symfony\Component\HttpFoundation\Request;
 final class DisallowCanvasContentApiRequests implements RequestPolicyInterface {
 
   public function __construct(
-    private readonly ?InboundPathProcessorInterface $languagePathProcessor = NULL,
+    private readonly CanvasContentApiRequestMatcher $requestMatcher,
   ) {}
 
   /**
    * {@inheritdoc}
    */
   public function check(Request $request): ?string {
-    // Page Cache runs before core decodes paths and strips language prefixes.
-    // Normalize the path so this policy also matches language-prefixed endpoints.
-    $path = urldecode($request->getPathInfo());
-    if ($this->languagePathProcessor !== NULL) {
-      $path = $this->languagePathProcessor->processInbound($path, $request->duplicate());
-    }
-    return \in_array($path, [
-      CanvasContentApiRequest::API_PATH,
-      CanvasEntityController::API_PATH,
-    ], TRUE)
-      ? self::DENY
-      : NULL;
+    // Page Cache runs before routing, so this matches the path.
+    return $this->requestMatcher->isEndpointRequest($request) ? self::DENY : NULL;
   }
 
 }

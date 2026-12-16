@@ -9,25 +9,33 @@ namespace Drupal\Tests\canvas_headless\Kernel;
 use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\CanvasClientCapabilities;
 use Drupal\canvas\CodeComponentDataProvider;
+use Drupal\canvas\ComponentSource\ComponentSourceManager;
 use Drupal\canvas\Entity\Component;
 use Drupal\canvas\Entity\ContentTemplate;
 use Drupal\canvas\Entity\JavaScriptComponent;
 use Drupal\canvas\Entity\Page;
 use Drupal\canvas\Entity\PageVariant;
+use Drupal\canvas\Entity\Pattern;
 use Drupal\canvas\Entity\StagedLanguageConfigOverride;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\canvas_headless\Cache\HeadlessContentFormatCacheContext;
 use Drupal\canvas_headless\CanvasContentContextBuilder;
 use Drupal\canvas_headless\CanvasContentSerializer;
+use Drupal\canvas_headless\Controller\CanvasEntityController;
 use Drupal\canvas_headless\Grant\PreviewAssertionGrant;
 use Drupal\canvas_headless\PreviewAssertionFactory;
+use Drupal\canvas_headless\PreviewAssertionFactoryInterface;
 use Drupal\canvas_headless\PreviewLanguageRedirectResponse;
+use Drupal\canvas_headless\PreviewUrlGeneratorInterface;
 use Drupal\canvas_headless\StackMiddleware\CanvasContentApiRequest;
+use Drupal\Component\Utility\Crypt;
 use Drupal\consumers\Entity\Consumer;
 use Drupal\Core\Cache\Cache;
 use Drupal\Core\Cache\CacheableJsonResponse;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Controller\TitleResolverInterface;
+use Drupal\Core\DependencyInjection\ContainerBuilder;
+use Drupal\Core\DependencyInjection\ServiceModifierInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\Core\Extension\ThemeHandlerInterface;
@@ -37,6 +45,7 @@ use Drupal\Core\File\FileUrlGeneratorInterface;
 use Drupal\Core\Form\FormState;
 use Drupal\Core\Http\Exception\CacheableAccessDeniedHttpException;
 use Drupal\Core\Language\LanguageManagerInterface;
+use Drupal\Core\PageCache\ChainRequestPolicy;
 use Drupal\Core\ParamConverter\ParamNotConvertedException;
 use Drupal\Core\Routing\RouteBuilderInterface;
 use Drupal\Core\Routing\RouteMatchInterface;
@@ -44,10 +53,12 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\Session\PermissionCheckerInterface;
+use Drupal\Core\Site\Settings;
 use Drupal\Core\StringTranslation\TranslationInterface;
 use Drupal\Core\TempStore\PrivateTempStoreFactory;
 use Drupal\Core\Theme\ThemeInitializationInterface;
 use Drupal\Core\Theme\ThemeManagerInterface;
+use Drupal\Core\Url;
 use Drupal\language\ConfigurableLanguageManagerInterface;
 use Drupal\language\Entity\ConfigurableLanguage;
 use Drupal\node\Entity\Node;
@@ -63,7 +74,12 @@ use Drupal\Tests\canvas\Traits\GenerateComponentConfigTrait;
 use Drupal\Tests\content_moderation\Traits\ContentModerationTestTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\Role;
+use Drupal\user\Entity\User;
 use Drupal\user\UserInterface;
+use Drupal\workspaces\Entity\Workspace;
+use Drupal\workspaces\Event\WorkspaceSwitchEvent;
+use Drupal\workspaces\Negotiator\WorkspaceNegotiatorInterface;
+use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -71,6 +87,7 @@ use Symfony\Bridge\PsrHttpMessage\HttpMessageFactoryInterface;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -81,7 +98,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 #[RunTestsInSeparateProcesses]
 #[Group('canvas_headless')]
-final class CanvasContentControllerTest extends CanvasKernelTestBase {
+final class CanvasContentControllerTest extends CanvasKernelTestBase implements ServiceModifierInterface {
 
   use GenerateComponentConfigTrait;
   use ContentModerationTestTrait;
@@ -182,6 +199,8 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     $editor = $this->createUser([
       'access content',
       PageVariant::ADMIN_PERMISSION,
+      PreviewUrlGeneratorInterface::PREVIEW_PERMISSION,
+      'view own workspace',
     ]);
     $this->editor = $editor;
   }
@@ -221,6 +240,368 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
       self::assertSame($expected_title, self::responseData($result)['head']['title']);
       self::assertContains('url.query_args:' . CanvasContentApiRequest::API_QUERY_PARAMETERS_KEY, $result->getCacheableMetadata()->getCacheContexts());
     }
+  }
+
+  /**
+   * Tests that a workspace preview serves the draft via a real bearer token.
+   */
+  public function testContentApiServesNegotiatedWorkspaceDraft(): void {
+    $page = $this->createPage();
+
+    // Stage a draft of the page in a named workspace the editor owns (and so
+    // can view with its 'view own workspace' permission from setup).
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+
+    // A real bearer token issued in the workspace renders the draft, not the
+    // published title, and the response varies by the negotiated workspace.
+    $bearer = $this->exchangeAssertionForToken('campaign');
+    // The entity endpoint the SDK's fetchEntity() calls renders the draft.
+    $this->resetNegotiatedWorkspace();
+    $request = Request::create(CanvasEntityController::API_PATH, 'GET', [
+      'type' => $page->getEntityTypeId(),
+      'id' => $page->id(),
+    ]);
+    $request->headers->set('Authorization', 'Bearer ' . $bearer);
+    $response = $this->request($request);
+    self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    self::assertStringContainsString('Campaign component heading', (string) $response->getContent());
+    self::assertStringNotContainsString('Stored component heading', (string) $response->getContent());
+    // The workspace is activated for the request only, never stored in a
+    // session.
+    self::assertNull($this->container->get('session')->get('active_workspace_id'));
+
+    $this->resetNegotiatedWorkspace();
+    $result = $this->renderContentPath('/page/' . $page->id(), bearerToken: $bearer);
+    self::assertSame('Campaign draft title', self::responseData($result)['head']['title']);
+    self::assertContains('workspace', $result->getCacheableMetadata()->getCacheContexts());
+    // The rendered workspace is surfaced so the SDK can tell when a preview
+    // rendered without the workspace its session names.
+    self::assertSame('campaign', self::responseData($result)['context']['workspace']);
+  }
+
+  /**
+   * Tests that Dynamic Page Cache varies entity responses by workspace.
+   *
+   * A Live preview response must not be served to a later request for the
+   * same entity in a workspace.
+   */
+  public function testEntityEndpointDynamicPageCacheVariesByWorkspace(): void {
+    $page = $this->createPage();
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+
+    // Both tokens are for the same user and scopes, so every cache context
+    // other than the workspace resolves to the same value.
+    $live_bearer = $this->exchangeAssertionForToken();
+    $workspace_bearer = $this->exchangeAssertionForToken('campaign');
+
+    // Enabled after the token exchanges, because the request policy replaced
+    // in ::alter() no longer skips POST requests.
+    $this->enableModules(['dynamic_page_cache']);
+
+    $get = function (string $bearer) use ($page): Response {
+      $this->container->get('entity.memory_cache')->deleteAll();
+      $this->resetNegotiatedWorkspace();
+      // Production requests start unauthenticated; the harness keeps the
+      // account of the previous request.
+      $this->setCurrentAccount(new AnonymousUserSession());
+      $request = Request::create(CanvasEntityController::API_PATH, 'GET', [
+        'type' => $page->getEntityTypeId(),
+        'id' => $page->id(),
+      ]);
+      $request->headers->set('Authorization', 'Bearer ' . $bearer);
+      $response = $this->request($request);
+      self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+      return $response;
+    };
+
+    $response = $get($live_bearer);
+    self::assertStringContainsString('Stored component heading', (string) $response->getContent());
+    self::assertSame('MISS', $response->headers->get('X-Drupal-Dynamic-Cache'));
+    $response = $get($live_bearer);
+    self::assertSame('HIT', $response->headers->get('X-Drupal-Dynamic-Cache'));
+
+    $response = $get($workspace_bearer);
+    self::assertNotSame('HIT', $response->headers->get('X-Drupal-Dynamic-Cache'));
+    self::assertStringContainsString('Campaign component heading', (string) $response->getContent());
+    self::assertStringNotContainsString('Stored component heading', (string) $response->getContent());
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function alter(ContainerBuilder $container): void {
+    // Dynamic Page Cache's default request policy skips CLI requests, which
+    // includes every kernel test request.
+    // @see \Drupal\Tests\Traits\Core\Cache\PageCachePolicyTrait::alter()
+    if ($container->hasDefinition('dynamic_page_cache_request_policy')) {
+      $container->getDefinition('dynamic_page_cache_request_policy')
+        ->setClass(ChainRequestPolicy::class);
+    }
+  }
+
+  /**
+   * Tests that a preview is refused once its workspace can't be activated.
+   *
+   * The token was issued in the workspace while its user could view it. The
+   * subscriber checks the workspace on every request, so revoking view access
+   * or deleting the workspace takes effect before the token expires.
+   */
+  public function testWorkspacePreviewRequiresViewableWorkspace(): void {
+    $page = $this->createPage();
+
+    // A workspace another user owns; the editor below views it only through
+    // 'view any workspace'.
+    $this->stageCampaignDraft($page, 1);
+
+    $editor = $this->createUser([
+      'access content',
+      PageVariant::ADMIN_PERMISSION,
+      PreviewUrlGeneratorInterface::PREVIEW_PERMISSION,
+      'view any workspace',
+    ]);
+    \assert($editor instanceof User);
+    $bearer = $this->exchangeAssertionForToken('campaign', $editor);
+    $roles = $editor->getRoles(TRUE);
+    $role = Role::load((string) \reset($roles));
+    \assert($role instanceof Role);
+
+    // Both endpoints answer 403 (Forbidden) instead of rendering with no
+    // workspace active, which would show Main drafts over Live content. This
+    // does not rely on core's check on activation, which CLI processes such
+    // as tests skip.
+    // @see \Drupal\workspaces\WorkspaceManager::doSwitchWorkspace()
+    $assert_refused = function () use ($page, $bearer): void {
+      $uris = [
+        '/canvas/content-api?' . \http_build_query(['requestUri' => '/page/' . $page->id()]),
+        CanvasEntityController::API_PATH . '?' . \http_build_query([
+          'type' => $page->getEntityTypeId(),
+          'id' => $page->id(),
+        ]),
+      ];
+      foreach ($uris as $uri) {
+        $this->resetNegotiatedWorkspace();
+        $response = $this->bearerRequest($uri, $bearer);
+        self::assertSame(403, $response->getStatusCode(), $uri);
+        self::assertSame('application/problem+json', $response->headers->get('Content-Type'), $uri);
+        self::assertSame([
+          'type' => 'about:blank',
+          'title' => 'Forbidden',
+          'status' => 403,
+          'detail' => 'The preview workspace is unknown or not viewable.',
+        ], \json_decode((string) $response->getContent(), TRUE), $uri);
+        self::assertInstanceOf(CacheableJsonResponse::class, $response);
+        self::assertSame(0, $response->getCacheableMetadata()->getCacheMaxAge(), $uri);
+      }
+    };
+
+    $role->revokePermission('view any workspace')->save();
+    $assert_refused();
+
+    // With view access back, the same token renders the workspace again.
+    $role->grantPermission('view any workspace')->save();
+    $this->resetNegotiatedWorkspace();
+    $result = $this->renderContentPath('/page/' . $page->id(), bearerToken: $bearer);
+    self::assertSame('Campaign draft title', self::responseData($result)['head']['title']);
+
+    $campaign = Workspace::load('campaign');
+    \assert($campaign instanceof Workspace);
+    $campaign->delete();
+    $assert_refused();
+  }
+
+  /**
+   * Tests that a token without a workspace claim ignores core's query switch.
+   *
+   * Core's query parameter negotiator activates a workspace for a valid
+   * "workspace" and "token" pair, but only for an authenticated user. The
+   * first negotiation of a bearer request runs while simple_oauth
+   * authenticates the token, as anonymous, and its result is kept for the
+   * request.
+   *
+   * @see \Drupal\workspaces\Negotiator\QueryParameterWorkspaceNegotiator
+   * @see \Drupal\canvas_headless\Workspace\ContentApiWorkspaceSubscriber
+   */
+  public function testClaimlessTokenIgnoresWorkspaceQueryParameters(): void {
+    $page = $this->createPage();
+    // The editor owns the workspace, so its token may view it.
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+    $query = [
+      'workspace' => 'campaign',
+      // @see \Drupal\workspaces\Negotiator\QueryParameterWorkspaceNegotiator::getQueryToken()
+      'token' => substr(Crypt::hmacBase64('campaign', Settings::getHashSalt()), 0, 8),
+    ];
+    $negotiator = $this->container->get('workspaces.negotiator.query_parameter');
+    \assert($negotiator instanceof WorkspaceNegotiatorInterface);
+    self::assertSame('campaign', $negotiator->getActiveWorkspaceId(Request::create('/', 'GET', $query)));
+    $bearer = $this->exchangeAssertionForToken();
+
+    foreach ([
+      // The entity endpoint, with the query.
+      'entity endpoint' => fn (): Response => $this->bearerRequest(CanvasEntityController::API_PATH . '?' . http_build_query([
+        'type' => $page->getEntityTypeId(),
+        'id' => $page->id(),
+        ...$query,
+      ]), $bearer),
+      // The content API, with the query inside the requested URI.
+      'requested URI' => fn (): Response => $this->renderContentPath('/page/' . $page->id() . '?' . http_build_query($query), bearerToken: $bearer),
+      // The content API, with the query on the endpoint URL.
+      'endpoint URL' => fn (): Response => $this->renderContentPath('/page/' . $page->id(), $query, bearerToken: $bearer),
+    ] as $case => $render) {
+      $this->resetNegotiatedWorkspace();
+      $this->setCurrentAccount(new AnonymousUserSession());
+      $response = $render();
+      self::assertSame(200, $response->getStatusCode(), $case);
+      self::assertStringContainsString('Stored component heading', (string) $response->getContent(), $case);
+      self::assertStringNotContainsString('Campaign component heading', (string) $response->getContent(), $case);
+      self::assertNull($this->container->get('session')->get('active_workspace_id'), $case);
+    }
+  }
+
+  /**
+   * Tests that every workspace switch of a preview passes core's view check.
+   *
+   * Core checks view access as the current account on every switch into a
+   * workspace, such as the one that ends executeOutsideWorkspace(), and
+   * throws when it fails. CLI processes such as tests skip that check, so a
+   * listener repeats it. The preview scope excludes 'administer workspaces',
+   * so a workspace administrator's token gets 'view any workspace' instead.
+   *
+   * @see \Drupal\workspaces\WorkspaceManager::doSwitchWorkspace()
+   * @see \Drupal\canvas_headless\Access\PreviewCeilingAccessPolicy
+   */
+  public function testPreviewWorkspaceSwitchesPassViewAccess(): void {
+    $page = $this->createPage();
+    // The editor views the workspace as its owner.
+    $this->stageCampaignDraft($page, (int) $this->editor->id());
+    $workspace_admin = $this->createUser([
+      'access content',
+      PageVariant::ADMIN_PERMISSION,
+      PreviewUrlGeneratorInterface::PREVIEW_PERMISSION,
+      'administer workspaces',
+    ]);
+    \assert($workspace_admin instanceof User);
+
+    $bearers = [
+      'owner' => $this->exchangeAssertionForToken('campaign'),
+      'workspace administrator' => $this->exchangeAssertionForToken('campaign', $workspace_admin),
+    ];
+
+    $switches = [];
+    $this->container->get(EventDispatcherInterface::class)->addListener(
+      WorkspaceSwitchEvent::class,
+      static function (WorkspaceSwitchEvent $event) use (&$switches): void {
+        $workspace = $event->getWorkspace();
+        if ($workspace !== NULL) {
+          $switches[] = [$workspace->id(), $workspace->access('view')];
+        }
+      },
+    );
+
+    foreach ($bearers as $editor_case => $bearer) {
+      foreach ([
+        'content API' => fn (): Response => $this->renderContentPath('/page/' . $page->id(), bearerToken: $bearer),
+        'entity endpoint' => fn (): Response => $this->bearerRequest(CanvasEntityController::API_PATH . '?' . http_build_query([
+          'type' => $page->getEntityTypeId(),
+          'id' => $page->id(),
+        ]), $bearer),
+      ] as $endpoint_case => $render) {
+        $case = "$editor_case, $endpoint_case";
+        $this->resetNegotiatedWorkspace();
+        $this->setCurrentAccount(new AnonymousUserSession());
+        $switches = [];
+        $response = $render();
+        self::assertStringContainsString('Campaign component heading', (string) $response->getContent(), $case);
+        self::assertContains(['campaign', TRUE], $switches, $case);
+        self::assertNotContains(['campaign', FALSE], $switches, $case);
+      }
+    }
+  }
+
+  /**
+   * Stages a draft of the page in a "campaign" workspace.
+   *
+   * The draft's title is "Campaign draft title", and its component heading is
+   * "Campaign component heading".
+   */
+  private function stageCampaignDraft(Page $page, int $owner_uid): void {
+    Workspace::create([
+      'id' => 'campaign',
+      'label' => 'Campaign',
+      'uid' => $owner_uid,
+    ])->save();
+    $workspace_manager = $this->container->get(WorkspaceManagerInterface::class);
+    \assert($workspace_manager instanceof WorkspaceManagerInterface);
+    $workspace_manager->executeInWorkspace('campaign', function () use ($page): void {
+      $draft = clone $page;
+      $draft->set('title', 'Campaign draft title');
+      $draft->setComponentTree([[
+        'uuid' => self::COMPONENT_UUID,
+        'component_id' => self::COMPONENT_ID,
+        'inputs' => ['heading' => 'Campaign component heading'],
+      ],
+      ]);
+      $this->container->get(AutoSaveManager::class)->saveEntity($draft);
+    });
+    $workspace_manager->switchToLive();
+  }
+
+  /**
+   * Sends a GET request with a bearer token.
+   */
+  private function bearerRequest(string $uri, string $bearer): Response {
+    $request = Request::create($uri);
+    $request->headers->set('Authorization', 'Bearer ' . $bearer);
+    return $this->request($request);
+  }
+
+  /**
+   * Clears the workspace manager's cached active workspace between requests.
+   *
+   * Production handles each request in a fresh process, so negotiation runs
+   * per request. The kernel harness reuses one manager across the exchange
+   * and the render, so its cached resolution must be cleared to let the
+   * render negotiate from its own bearer token. Workspace access results are
+   * cached per user ID, which the token account shares with its user, so
+   * they are cleared too.
+   */
+  private function resetNegotiatedWorkspace(): void {
+    $manager = $this->container->get(WorkspaceManagerInterface::class);
+    \assert($manager instanceof WorkspaceManagerInterface);
+    $ref = new \ReflectionProperty($manager, 'activeWorkspace');
+    $ref->setValue($manager, NULL);
+    $this->container->get(EntityTypeManagerInterface::class)
+      ->getAccessControlHandler('workspace')
+      ->resetCache();
+  }
+
+  /**
+   * Issues an assertion in a workspace and exchanges it for an access token.
+   *
+   * @param string|null $workspace
+   *   A workspace ID to issue in, or NULL to issue on Live.
+   * @param \Drupal\user\UserInterface|null $user
+   *   The user to issue for, or NULL for the editor.
+   *
+   * @return string
+   *   The bearer access token (a signed JWT whose "jti" names the token).
+   */
+  private function exchangeAssertionForToken(?string $workspace = NULL, ?UserInterface $user = NULL): string {
+    $issue = fn (): string => $this->container->get(PreviewAssertionFactoryInterface::class)
+      ->issue($user ?? $this->editor, '/page/1', 'rel:working-copy');
+    $assertion = $workspace === NULL
+      ? $issue()
+      : $this->container->get(WorkspaceManagerInterface::class)->executeInWorkspace($workspace, $issue);
+    $request = Request::create(Url::fromRoute('oauth2_token.token')->toString(), 'POST', [
+      'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      'assertion' => $assertion,
+      'client_id' => PreviewAssertionFactory::CLIENT_ID,
+    ]);
+    $response = $this->request($request);
+    self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $body = \json_decode((string) $response->getContent(), TRUE);
+    self::assertIsArray($body);
+    self::assertIsString($body['access_token']);
+    return $body['access_token'];
   }
 
   /**
@@ -404,7 +785,8 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
   /**
    * Tests published empty slots and draft slot placeholders in json-render.
    */
-  public function testCanvasContentJsonRenderEmptySlots(): void {
+  #[DataProvider('providerCanvasContentJsonRenderEmptySlots')]
+  public function testCanvasContentJsonRenderEmptySlots(bool $content_template): void {
     $component = JavaScriptComponent::create([
       'machineName' => 'canvas_headless_slots_test',
       'name' => 'Canvas Headless slots test',
@@ -421,25 +803,48 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     self::assertEntityIsValid($component);
     $component->save();
 
-    $page = Page::create([
-      'title' => 'Empty slots',
-      'owner' => $this->editor->id(),
-      'status' => TRUE,
-      'components' => [[
+    $component_config = Component::load('js.canvas_headless_slots_test');
+    self::assertInstanceOf(Component::class, $component_config);
+    $component_tree = [
+      [
         'uuid' => '8c6ec83b-e2c5-4289-8eb2-ac3165f20a3a',
-        'component_id' => 'js.canvas_headless_slots_test',
+        'component_id' => $component_config->id(),
+        'component_version' => $component_config->getActiveVersion(),
         'inputs' => [],
       ],
-      ],
-    ]);
-    self::assertEntityIsValid($page);
-    $page->save();
+    ];
+    if ($content_template) {
+      $node = Node::create([
+        'type' => 'article',
+        'title' => 'Empty slots',
+        'uid' => $this->editor->id(),
+        'status' => TRUE,
+      ]);
+      $node->save();
+      ContentTemplate::create([
+        'id' => 'node.article.full',
+        'content_entity_type_id' => 'node',
+        'content_entity_type_bundle' => 'article',
+        'content_entity_type_view_mode' => 'full',
+        'component_tree' => $component_tree,
+        'status' => TRUE,
+      ])->save();
+      $path = '/node/' . $node->id();
+    }
+    else {
+      $page = Page::create([
+        'title' => 'Empty slots',
+        'owner' => $this->editor->id(),
+        'status' => TRUE,
+        'components' => $component_tree,
+      ]);
+      self::assertEntityIsValid($page);
+      $page->save();
+      $path = '/page/' . $page->id();
+    }
     $this->setCurrentAccount($this->editor);
 
-    $json_response = $this->renderContentPath(
-      '/page/' . $page->id(),
-      capabilities: 'json-render',
-    );
+    $json_response = $this->renderContentPath($path, capabilities: 'json-render');
     $elements = self::responseData($json_response)['content']['elements'];
     $components = \array_values(\array_filter(
       $elements,
@@ -455,10 +860,7 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     );
 
     $this->setCurrentAccount($this->createTokenAccount(with_preview_scope: TRUE));
-    $preview_response = $this->renderContentPath(
-      '/page/' . $page->id(),
-      capabilities: 'json-render',
-    );
+    $preview_response = $this->renderContentPath($path, capabilities: 'json-render');
     $preview_elements = self::responseData($preview_response)['content']['elements'];
     $preview_components = \array_values(\array_filter(
       $preview_elements,
@@ -466,6 +868,8 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     ));
     self::assertCount(1, $preview_components);
     self::assertArrayNotHasKey('canvasSlots', $preview_components[0]);
+    self::assertCount(1, $preview_components[0]['children']);
+    self::assertCount(1, $preview_components[0]['slots']['footer_slot'] ?? []);
     $default_placeholder_id = $preview_components[0]['children'][0];
     $footer_placeholder_id = $preview_components[0]['slots']['footer_slot'][0];
     self::assertSame([
@@ -479,10 +883,7 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
       'children' => [],
     ], $preview_elements[$footer_placeholder_id]);
 
-    $legacy_response = $this->renderContentPath(
-      '/page/' . $page->id(),
-      capabilities: '',
-    );
+    $legacy_response = $this->renderContentPath($path, capabilities: '');
     self::assertStringNotContainsString(
       'canvas-slot-placeholder',
       \json_encode(
@@ -490,6 +891,16 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
         JSON_THROW_ON_ERROR,
       ),
     );
+  }
+
+  /**
+   * Provides content rendered by its own tree or by a content template.
+   */
+  public static function providerCanvasContentJsonRenderEmptySlots(): array {
+    return [
+      'Canvas page' => [FALSE],
+      'content template' => [TRUE],
+    ];
   }
 
   /**
@@ -1073,6 +1484,212 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     $stored_response = $this->renderContentPath($page_uri, $component_preview_context + [CanvasContentApiRequest::EXCLUDE_AUTO_SAVE_QUERY => 'true']);
     self::assertSame($data['content'], self::responseData($stored_response)['content']);
     self::assertNotContains(AutoSaveManager::CACHE_TAG, $stored_response->getCacheableMetadata()->getCacheTags());
+  }
+
+  /**
+   * Tests rendering a pattern from its auto-save or its saved tree.
+   */
+  public function testPatternPreview(): void {
+    $component = Component::load(self::COMPONENT_ID);
+    self::assertInstanceOf(Component::class, $component);
+    $tree = static fn (string $heading): array => [
+      [
+        'uuid' => '5f3c1d0e-7a2b-4c8d-9e6f-1a2b3c4d5e6f',
+        'component_id' => $component->id(),
+        'component_version' => $component->getActiveVersion(),
+        'inputs' => ['heading' => $heading],
+      ],
+    ];
+    $pattern = Pattern::create([
+      'id' => 'cards',
+      'label' => 'Cards',
+      'component_tree' => $tree('Saved pattern heading'),
+    ]);
+    self::assertEntityIsValid($pattern);
+    $pattern->save();
+    $draft = Pattern::load('cards');
+    self::assertInstanceOf(Pattern::class, $draft);
+    $draft->set('component_tree', $tree('Draft pattern heading'));
+    $this->container->get(AutoSaveManager::class)->saveEntity($draft);
+    $page_uri = '/page/' . $this->createPage()->id();
+    $pattern_preview_context = [
+      CanvasContentApiRequest::PATTERN_PREVIEW_QUERY => 'cards',
+    ];
+
+    // The selector is inert outside an authenticated headless preview.
+    $this->setCurrentAccount($this->editor);
+    $inert_content = \json_encode(
+      self::responseData($this->renderContentPath($page_uri, $pattern_preview_context))['content'],
+      JSON_THROW_ON_ERROR,
+    );
+    self::assertStringNotContainsString('pattern heading', $inert_content);
+
+    $this->setCurrentAccount($this->createTokenAccount(with_preview_scope: TRUE));
+    foreach ([
+      // The pattern editor renders the auto-save.
+      [$pattern_preview_context, 'Draft pattern heading', TRUE],
+      // Library previews render the saved pattern, which inserting it copies.
+      [
+        $pattern_preview_context + [CanvasContentApiRequest::EXCLUDE_AUTO_SAVE_QUERY => 'true'],
+        'Saved pattern heading',
+        FALSE,
+      ],
+    ] as [$preview_context, $heading, $uses_auto_save]) {
+      $response = $this->renderContentPath($page_uri, $preview_context);
+      $data = self::responseData($response);
+      self::assertSame('js-canvas-headless-test', $data['content']['element']);
+      self::assertSame($heading, $data['content']['props']['heading']);
+      self::assertSame('5f3c1d0e-7a2b-4c8d-9e6f-1a2b3c4d5e6f', $data['content']['props']['canvasUuid']);
+      self::assertTrue($data['route']['managedByCanvas']);
+      $cacheability = $response->getCacheableMetadata();
+      self::assertContains('config:canvas.pattern.cards', $cacheability->getCacheTags());
+      self::assertSame($uses_auto_save, \in_array(AutoSaveManager::CACHE_TAG, $cacheability->getCacheTags(), TRUE));
+      self::assertContains(
+        'url.query_args:' . CanvasContentApiRequest::API_QUERY_PARAMETERS_KEY,
+        $cacheability->getCacheContexts(),
+      );
+    }
+
+    $this->expectException(NotFoundHttpException::class);
+    $this->expectExceptionMessage('The pattern does not exist.');
+    $this->renderContentPath($page_uri, [
+      CanvasContentApiRequest::PATTERN_PREVIEW_QUERY => 'missing',
+    ]);
+  }
+
+  /**
+   * Tests that pattern previews render upgraded component instances.
+   *
+   * Inserting a pattern copies its component instances updated to the active
+   * component versions, so its previews must render the same inputs, without
+   * changing the stored pattern, its auto-save, or a language override.
+   * Patterns do not support translations, but their config may still have a
+   * language override, which the default-language preview must not touch.
+   *
+   * @see \Drupal\canvas\Controller\ApiConfigControllers::normalize()
+   * @see \Drupal\canvas\Entity\StagedLanguageConfigOverride
+   */
+  #[DataProvider('providerPatternPreviewLanguageOverride')]
+  public function testPatternPreviewRendersUpgradedComponentInstances(bool $with_language_override): void {
+    $tags_component = JavaScriptComponent::create([
+      'machineName' => 'canvas_headless_tags',
+      'name' => 'Canvas Headless tags',
+      'status' => TRUE,
+      'type' => 'external',
+      'props' => [
+        'tags' => [
+          'type' => 'array',
+          'title' => 'Tags',
+          'items' => ['type' => 'string'],
+          'maxItems' => 3,
+          'examples' => [['Alpha', 'Beta', 'Gamma']],
+        ],
+      ],
+      'required' => [],
+      'slots' => [],
+      'dataDependencies' => [],
+    ]);
+    self::assertEntityIsValid($tags_component);
+    $tags_component->save();
+    $component = Component::load('js.canvas_headless_tags');
+    self::assertInstanceOf(Component::class, $component);
+    $original_version = $component->getActiveVersion();
+    $tree = static fn (array $tags): array => [
+      [
+        'uuid' => '6a1f0c2e-8b3d-4e5f-9a7b-2c4d6e8f0a1b',
+        'component_id' => 'js.canvas_headless_tags',
+        'component_version' => $original_version,
+        'inputs' => ['tags' => $tags],
+      ],
+    ];
+    $pattern = Pattern::create([
+      'id' => 'tags',
+      'label' => 'Tags',
+      'component_tree' => $tree(['Alpha', 'Beta', 'Gamma']),
+    ]);
+    self::assertEntityIsValid($pattern);
+    $pattern->save();
+    $draft = Pattern::load('tags');
+    self::assertInstanceOf(Pattern::class, $draft);
+    $draft->set('component_tree', $tree(['Delta', 'Epsilon', 'Zeta']));
+    $auto_save_manager = $this->container->get(AutoSaveManager::class);
+    $auto_save_manager->saveEntity($draft);
+    $stored_tree = Pattern::load('tags')?->get('component_tree');
+    $stored_auto_save = $auto_save_manager->getAutoSaveEntity($draft)->entity;
+    self::assertInstanceOf(Pattern::class, $stored_auto_save);
+    $stored_auto_save_tree = $stored_auto_save->get('component_tree');
+
+    // Tightening maxItems is a compatible change: instances are truncated.
+    $props = $tags_component->getProps();
+    self::assertIsArray($props);
+    $props['tags']['maxItems'] = 2;
+    $props['tags']['examples'] = [['Alpha', 'Beta']];
+    $tags_component->setProps($props)->save();
+    $component = Component::load('js.canvas_headless_tags');
+    self::assertInstanceOf(Component::class, $component);
+    self::assertNotSame($original_version, $component->getActiveVersion());
+
+    // Inserting the pattern copies the upgraded saved instances.
+    $saved_tree = Pattern::load('tags')?->getComponentTree();
+    self::assertNotNull($saved_tree);
+    $this->container->get(ComponentSourceManager::class)->updateComponentInstances($saved_tree);
+    self::assertSameInputs(['tags' => ['Alpha', 'Beta']], $saved_tree->get(0)?->getInputs());
+
+    $language_override = NULL;
+    if ($with_language_override) {
+      ConfigurableLanguage::createFromLangcode('fr')->save();
+      $language_manager = $this->container->get(LanguageManagerInterface::class);
+      self::assertInstanceOf(ConfigurableLanguageManagerInterface::class, $language_manager);
+      $language_override = $language_manager->getLanguageConfigOverride('fr', 'canvas.pattern.tags');
+      $language_override
+        ->set('component_tree.6a1f0c2e-8b3d-4e5f-9a7b-2c4d6e8f0a1b.inputs.tags', ['Un', 'Deux', 'Trois'])
+        ->save();
+    }
+    $stored_language_override = $language_override?->get();
+
+    $page_uri = '/page/' . $this->createPage()->id();
+    $this->setCurrentAccount($this->createTokenAccount(with_preview_scope: TRUE));
+    foreach ([
+      // Library thumbnails render what inserting the pattern copies.
+      [[CanvasContentApiRequest::EXCLUDE_AUTO_SAVE_QUERY => 'true'], ['Alpha', 'Beta']],
+      // The pattern editor renders its upgraded auto-save.
+      [[], ['Delta', 'Epsilon']],
+    ] as [$preview_context, $expected_tags]) {
+      $response = $this->renderContentPath($page_uri, [
+        CanvasContentApiRequest::PATTERN_PREVIEW_QUERY => 'tags',
+      ] + $preview_context);
+      $data = self::responseData($response);
+      self::assertSame('js-canvas-headless-tags', $data['content']['element']);
+      self::assertSame($expected_tags, $data['content']['props']['tags']);
+      self::assertContains('config:canvas.component.js.canvas_headless_tags', $response->getCacheableMetadata()->getCacheTags());
+    }
+
+    // Previews never persist the upgrade.
+    self::assertSame($stored_tree, Pattern::load('tags')?->get('component_tree'));
+    $auto_save = $auto_save_manager->getAutoSaveEntity($draft)->entity;
+    self::assertInstanceOf(Pattern::class, $auto_save);
+    self::assertSame($stored_auto_save_tree, $auto_save->get('component_tree'));
+    if ($with_language_override) {
+      $language_manager = $this->container->get(LanguageManagerInterface::class);
+      self::assertInstanceOf(ConfigurableLanguageManagerInterface::class, $language_manager);
+      self::assertSame(
+        $stored_language_override,
+        $language_manager->getLanguageConfigOverride('fr', 'canvas.pattern.tags')->get(),
+      );
+    }
+  }
+
+  /**
+   * Provides pattern preview cases without and with a language override.
+   *
+   * @return array<string, array{bool}>
+   *   Whether the pattern config has a French language override.
+   */
+  public static function providerPatternPreviewLanguageOverride(): array {
+    return [
+      'no language override' => [FALSE],
+      'French language override' => [TRUE],
+    ];
   }
 
   /**
@@ -1852,6 +2469,8 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
           ],
           'langcode' => 'en',
         ],
+        // No workspace preview is active on this anonymous content request.
+        'workspace' => NULL,
       ],
     ], self::responseData($without_entity));
 
@@ -2193,7 +2812,6 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     self::assertContains('user.permissions', $response->getCacheableMetadata()->getCacheContexts());
     self::assertContains('canvas_page:' . $page->id(), $response->getCacheableMetadata()->getCacheTags());
     $editor = $this->createUser(['access content', Page::EDIT_PERMISSION]);
-    self::assertInstanceOf(UserInterface::class, $editor);
     $this->setCurrentAccount($this->createTokenAccount(with_preview_scope: TRUE, user: $editor));
     $preview = self::responseData($this->renderContentPath('/hello'))['route'];
     self::assertSame(['en', 'fr', 'de'], array_column($preview['translations'], 'langcode'));
@@ -2215,7 +2833,6 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
     $page = $this->createPage();
     $page->addTranslation('fr', ['title' => 'French', 'status' => $french_published])->save();
     $editor = $this->createUser(['access content', Page::EDIT_PERMISSION]);
-    self::assertInstanceOf(UserInterface::class, $editor);
     $this->container->get('kernel')->rebuildContainer();
     $account = $preview ? $this->createTokenAccount(with_preview_scope: TRUE, user: $editor) : new AnonymousUserSession();
     $this->setCurrentAccount($account);
@@ -2727,18 +3344,23 @@ final class CanvasContentControllerTest extends CanvasKernelTestBase {
   /**
    * Renders a routed entity through the public kernel boundary.
    *
-   * @param array{viewMode?: string, componentId?: string, pageVariant?: string, excludeAutoSave?: string} $preview_context
+   * @param array{viewMode?: string, componentId?: string, pageVariant?: string, pattern?: string, excludeAutoSave?: string} $preview_context
    *   Optional editor preview context.
    * @param string|null $capabilities
    *   Optional comma-separated client capability tokens.
+   * @param string|null $bearerToken
+   *   Optional bearer token sent in the Authorization header.
    */
-  private function renderContentPath(string $request_uri, array $preview_context = [], ?string $capabilities = NULL): CacheableJsonResponse {
+  private function renderContentPath(string $request_uri, array $preview_context = [], ?string $capabilities = NULL, ?string $bearerToken = NULL): CacheableJsonResponse {
     $request = Request::create(
       '/canvas/content-api?' . http_build_query([
         'requestUri' => $request_uri,
         ...$preview_context,
       ]),
     );
+    if ($bearerToken !== NULL) {
+      $request->headers->set('Authorization', 'Bearer ' . $bearerToken);
+    }
     if ($capabilities !== NULL) {
       $request->headers->set(
         CanvasClientCapabilities::CAPABILITIES_HEADER,

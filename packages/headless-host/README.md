@@ -33,7 +33,10 @@ const host = createHeadlessPreviewHost({
     );
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'X-CSRF-Token': await getCsrfToken() },
+      headers: {
+        'X-CSRF-Token': await getCsrfToken(),
+        'X-Canvas-Workspace': stagingWorkspaceId,
+      },
     });
     return (await response.json()).assertion;
   },
@@ -52,7 +55,9 @@ host.refresh();
 `fetchAssertion` is a callback, so each host decides how it reaches its
 assertion-minting endpoint. The Canvas editor posts to
 `/canvas-headless/assertion` with an `X-CSRF-Token` header from core's
-`/session/token`.
+`/session/token`, and an `X-Canvas-Workspace` header naming the workspace its
+page was loaded with. The endpoint answers 400 without the workspace header, and
+409 when the session has moved to another workspace.
 
 ## Navigation delegation
 

@@ -92,7 +92,7 @@ class CanvasAiRequestInterceptor implements EventSubscriberInterface {
     // @todo Add Playwright coverage for a message with an image attachment.
     // With attachments the client sends one 'message<number>' JSON string per
     // message instead of a 'messages' array.
-    // @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::collectNumberedMessages()
+    // @see \Drupal\canvas_ai\Controller\CanvasBuilder::collectNumberedMessages()
     $prompt = $request->request->all();
     $messages = [];
     foreach ($prompt as $key => $value) {
@@ -111,7 +111,7 @@ class CanvasAiRequestInterceptor implements EventSubscriberInterface {
   /**
    * Records that a chat turn made another request, and returns its hop number.
    *
-   * The dev chat runs a turn as several requests under one request ID, each
+   * The chat runs a turn as several requests under one request ID, each
    * re-POSTing the same messages. Counting them is what lets a turn be served a
    * different fixture per hop.
    *

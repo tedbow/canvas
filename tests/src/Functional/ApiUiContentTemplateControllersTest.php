@@ -138,11 +138,9 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
       'edit any article content',
       'view own unpublished content',
     ]);
-    \assert($account instanceof UserInterface);
     $this->drupalLogin($account);
 
     $user2 = $this->createUser(['view media']);
-    \assert($user2 instanceof UserInterface);
     $this->limitedPermissionsUser = $user2;
   }
 
@@ -983,7 +981,6 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
       ContentTemplate::ADMIN_PERMISSION,
       'edit any article content',
     ]);
-    \assert($user_without_permission instanceof UserInterface);
 
     // Create published and unpublished content entities.
     $entity_storage = $this->container->get(EntityTypeManagerInterface::class)->getStorage($content_entity_type_id);
@@ -1054,7 +1051,6 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
       ContentTemplate::ADMIN_PERMISSION,
       'administer node fields',
     ]);
-    \assert($field_administrator instanceof UserInterface);
     $this->drupalLogin($field_administrator);
     $json = $this->assertExpectedResponse(
       method: 'GET',
@@ -1084,35 +1080,6 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
       2 => ['id' => '2', 'label' => 'Published Entity 2', 'editUrl' => NULL, 'canvasUrl' => NULL, 'manageFieldsUrl' => $manage_fields_url],
       3 => ['id' => '3', 'label' => 'Published Entity 3', 'editUrl' => NULL, 'canvasUrl' => NULL, 'manageFieldsUrl' => $manage_fields_url],
     ], $json);
-  }
-
-  /**
-   * The `search` module's node view modes, removed as of Drupal 11.4.
-   *
-   * Drupal 11.4 moved node-specific search functionality out of the Search
-   * module, including the `search_index` and `search_result` view modes. They
-   * were moved into a new `search_node` submodule, which this test does
-   * install.
-   *
-   * @return array<string, array{label: string, hasTemplate: bool}>
-   *
-   * @see https://www.drupal.org/node/3587564
-   * @see https://www.drupal.org/node/3590298
-   */
-  private static function expectSearchViewModesOnDrupal113(): array {
-    if (version_compare(\Drupal::VERSION, '11.4', '>=')) {
-      return [];
-    }
-    return [
-      'search_index' => [
-        'label' => 'Search index',
-        'hasTemplate' => FALSE,
-      ],
-      'search_result' => [
-        'label' => 'Search result highlighting input',
-        'hasTemplate' => FALSE,
-      ],
-    ];
   }
 
   public function testViewModesList(): void {
@@ -1147,7 +1114,6 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
             'label' => 'RSS',
             'hasTemplate' => FALSE,
           ],
-          ...self::expectSearchViewModesOnDrupal113(),
         ],
       ],
       'user' => [
@@ -1203,7 +1169,6 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
             'label' => 'RSS',
             'hasTemplate' => FALSE,
           ],
-          ...self::expectSearchViewModesOnDrupal113(),
         ],
       ],
       'user' => [
@@ -1253,7 +1218,6 @@ final class ApiUiContentTemplateControllersTest extends HttpApiTestBase {
             'label' => 'RSS',
             'hasTemplate' => FALSE,
           ],
-          ...self::expectSearchViewModesOnDrupal113(),
         ],
       ],
       'user' => [

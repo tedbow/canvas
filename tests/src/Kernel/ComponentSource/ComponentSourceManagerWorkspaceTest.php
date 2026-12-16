@@ -15,6 +15,7 @@ use Drupal\workspaces\Event\WorkspaceSwitchEvent;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 
 /**
@@ -28,6 +29,7 @@ use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 #[CoversClass(ComponentSourceManager::class)]
 #[Group('canvas')]
 #[Group('canvas_component_sources')]
+#[RunTestsInSeparateProcesses]
 final class ComponentSourceManagerWorkspaceTest extends CanvasKernelTestBase {
 
   private function manager(): ComponentSourceManager {

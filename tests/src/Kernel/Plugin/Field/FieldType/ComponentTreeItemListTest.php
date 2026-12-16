@@ -19,10 +19,12 @@ use Drupal\canvas\Entity\PageRegion;
 use Drupal\canvas\Entity\Pattern;
 use Drupal\canvas\Exception\SubtreeInjectionException;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\JsComponent;
+use Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase;
+use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItem;
 use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItemList;
 use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItemListInstantiatorTrait;
 use Drupal\canvas\PropExpressions\StructuredData\EvaluationResult;
-use Drupal\canvas\Render\ImportMapResponseAttachmentsProcessor;
+use Drupal\canvas\PropSource\PropSource;
 use Drupal\Component\Utility\NestedArray;
 use Drupal\Component\Uuid\Php;
 use Drupal\Core\Access\AccessResultAllowed;
@@ -34,15 +36,23 @@ use Drupal\Core\Render\Markup;
 use Drupal\Core\Render\RendererInterface;
 use Drupal\Core\StringTranslation\TranslatableMarkup;
 use Drupal\Core\TypedData\TypedDataManagerInterface;
+use Drupal\field\Entity\FieldConfig;
+use Drupal\field\Entity\FieldStorageConfig;
+use Drupal\file\Entity\File;
+use Drupal\media\Entity\Media;
+use Drupal\node\Entity\Node;
 use Drupal\node\Entity\NodeType;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
-use Drupal\Tests\canvas\Kernel\Traits\CacheBustingTrait;
 use Drupal\Tests\canvas\Kernel\Traits\CiModulePathTrait;
+use Drupal\Tests\canvas\Kernel\Traits\ViteAssetManifestTrait;
 use Drupal\Tests\canvas\Traits\ConstraintViolationsTestTrait;
 use Drupal\Tests\canvas\Traits\CrawlerTrait;
 use Drupal\Tests\canvas\Traits\CreateTestJsComponentTrait;
 use Drupal\Tests\canvas\Traits\DataProviderWithComponentTreeTrait;
 use Drupal\Tests\canvas\Traits\GenerateComponentConfigTrait;
+use Drupal\Tests\canvas\Traits\TextWithSummaryModuleTrait;
+use Drupal\Tests\media\Traits\MediaTypeCreationTrait;
+use Drupal\Tests\TestFileCreationTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -63,11 +73,14 @@ class ComponentTreeItemListTest extends CanvasKernelTestBase {
   use CrawlerTrait;
   use CreateTestJsComponentTrait;
   use GenerateComponentConfigTrait;
+  use TextWithSummaryModuleTrait;
   use CiModulePathTrait;
   use UserCreationTrait;
   use ComponentTreeItemListInstantiatorTrait;
-  use CacheBustingTrait;
+  use ViteAssetManifestTrait;
   use DataProviderWithComponentTreeTrait;
+  use MediaTypeCreationTrait;
+  use TestFileCreationTrait;
 
   /**
    * {@inheritdoc}
@@ -82,6 +95,8 @@ class ComponentTreeItemListTest extends CanvasKernelTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
+    // @todo Stop installing the text_with_summary module once Canvas requires Drupal 12.
+    $this->enableModules(self::textWithSummaryModules());
     $this->config('system.site')
       ->set('name', 'Canvas Test Site')
       ->set('slogan', 'Drupal Canvas Test Site')
@@ -107,7 +122,7 @@ class ComponentTreeItemListTest extends CanvasKernelTestBase {
    * @see \Drupal\Tests\canvas\Kernel\Plugin\Canvas\ComponentSource\ComponentSourceTestBase::testGetTranslatableInputKeys()
    * @legacy-covers \Drupal\canvas\Plugin\DataType\ComponentInputs::getTranslatableInputKeys()
    */
-  #[DataProvider('hostEntityProvider')]
+  #[DataProvider('providerGetTranslatableInputKeysSourceAgnosticEdgeCases')]
   public function testGetTranslatableInputKeysSourceAgnosticEdgeCases(string $host_entity_type_id, array $host_entity_values): void {
     // Content templates require nodes to exist, the full view mode, and >=1
     // bundle.
@@ -218,8 +233,8 @@ class ComponentTreeItemListTest extends CanvasKernelTestBase {
     $referenceable_user->save();
     \assert($referenceable_user->id() == 1103448);
 
-    // We need to force the cache busting query to ensure we use it correctly.
-    $this->setCacheBustingQueryString($this->container, '2.1.0-alpha3');
+    // Use a fixed manifest so assertions do not depend on the current build.
+    $this->setViteAssetManifests($this->container);
 
     // Simulate the expected host entity containing this component tree exists,
     // without actually creating (and saving) the host entity.
@@ -415,6 +430,15 @@ class ComponentTreeItemListTest extends CanvasKernelTestBase {
         yield $label => [$entity_type_id, $entity_values, ...$expectations];
       }
     }
+  }
+
+  /**
+   * Passes only the arguments testGetTranslatableInputKeysSourceAgnosticEdgeCases() accepts.
+   *
+   * @return array<string, array{0: string, 1: array<string, mixed>}>
+   */
+  public static function providerGetTranslatableInputKeysSourceAgnosticEdgeCases(): array {
+    return \array_map(static fn (array $case): array => \array_slice($case, 0, 2), self::hostEntityProvider());
   }
 
   /**
@@ -947,6 +971,7 @@ HTML,
     yield 'simplest component tree with nesting in preview' => [...self::modifyExpectationFromLiveToPreview($simplest_component_tree_with_nesting, TRUE), 'isPreview' => TRUE];
 
     $path = self::getCiModulePath();
+    $default_import_map = self::expectedViteImportMap($path);
     $component_tree_with_complex_nesting = [
       'value' => [
         // Note how these are NOT sequentially ordered.
@@ -1274,46 +1299,21 @@ HTML,
                                         'contexts' => [],
                                         'max-age' => Cache::PERMANENT,
                                       ],
-                                      '#import_maps' => [
-                                        ImportMapResponseAttachmentsProcessor::GLOBAL_IMPORTS => [
-                                          'preact' => \sprintf('%s/packages/astro-hydration/dist/preact.module.js?2.1.0-alpha3', $path),
-                                          'preact/hooks' => \sprintf('%s/packages/astro-hydration/dist/hooks.module.js?2.1.0-alpha3', $path),
-                                          'react/jsx-runtime' => \sprintf('%s/packages/astro-hydration/dist/jsx-runtime-default.js?2.1.0-alpha3', $path),
-                                          'react' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $path),
-                                          'react-dom' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $path),
-                                          'react-dom/client' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $path),
-                                          'clsx' => \sprintf('%s/packages/astro-hydration/dist/clsx.js?2.1.0-alpha3', $path),
-                                          'class-variance-authority' => \sprintf('%s/packages/astro-hydration/dist/class-variance-authority.js?2.1.0-alpha3', $path),
-                                          'tailwind-merge' => \sprintf('%s/packages/astro-hydration/dist/tailwind-merge.js?2.1.0-alpha3', $path),
-                                          '@/lib/FormattedText' => \sprintf('%s/packages/astro-hydration/dist/FormattedText.js?2.1.0-alpha3', $path),
-                                          'next-image-standalone' => \sprintf('%s/packages/astro-hydration/dist/next-image-standalone.js?2.1.0-alpha3', $path),
-                                          '@/lib/utils' => \sprintf('%s/packages/astro-hydration/dist/utils.js?2.1.0-alpha3', $path),
-                                          '@drupal-api-client/json-api-client' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-client.js?2.1.0-alpha3', $path),
-                                          'drupal-jsonapi-params' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-params.js?2.1.0-alpha3', $path),
-                                          '@/lib/jsonapi-utils' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-utils.js?2.1.0-alpha3', $path),
-                                          '@/lib/drupal-utils' => \sprintf('%s/packages/astro-hydration/dist/drupal-utils.js?2.1.0-alpha3', $path),
-                                          'swr' => \sprintf('%s/packages/astro-hydration/dist/swr.js?2.1.0-alpha3', $path),
-                                          '@drupal-canvas/astro-hydration/hydration-data' => \sprintf('%s/packages/astro-hydration/dist/hydration-data.js?2.1.0-alpha3', $path),
-                                          'drupal-canvas' => \sprintf('%s/packages/astro-hydration/dist/drupal-canvas.js?2.1.0-alpha3', $path),
-                                          'drupal-canvas/react' => \sprintf('%s/packages/astro-hydration/dist/drupal-canvas-react.js?2.1.0-alpha3', $path),
-                                          '@tailwindcss/typography' => \sprintf('%s/packages/astro-hydration/dist/tailwindcss-typography.js?2.1.0-alpha3', $path),
-                                        ],
-                                        ImportMapResponseAttachmentsProcessor::SCOPED_IMPORTS => [],
-                                      ],
+                                      '#import_maps' => $default_import_map,
                                       '#attached' => [
                                         'html_head_link' => [
                                           [
                                             [
                                               'rel' => 'modulepreload',
                                               'fetchpriority' => 'high',
-                                              'href' => \sprintf('%s/packages/astro-hydration/dist/signals.module.js?2.1.0-alpha3', $path),
+                                              'href' => \sprintf('%s/packages/astro-hydration/dist/preload-helper-12345678.js', $path),
                                             ],
                                           ],
                                           [
                                             [
                                               'rel' => 'modulepreload',
                                               'fetchpriority' => 'high',
-                                              'href' => \sprintf('%s/packages/astro-hydration/dist/preload-helper.js?2.1.0-alpha3', $path),
+                                              'href' => \sprintf('%s/packages/astro-hydration/dist/client-12345678.js', $path),
                                             ],
                                           ],
                                         ],
@@ -1354,46 +1354,21 @@ HTML,
                                         'contexts' => [],
                                         'max-age' => Cache::PERMANENT,
                                       ],
-                                      '#import_maps' => [
-                                        ImportMapResponseAttachmentsProcessor::GLOBAL_IMPORTS => [
-                                          'preact' => \sprintf('%s/packages/astro-hydration/dist/preact.module.js?2.1.0-alpha3', $path),
-                                          'preact/hooks' => \sprintf('%s/packages/astro-hydration/dist/hooks.module.js?2.1.0-alpha3', $path),
-                                          'react/jsx-runtime' => \sprintf('%s/packages/astro-hydration/dist/jsx-runtime-default.js?2.1.0-alpha3', $path),
-                                          'react' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $path),
-                                          'react-dom' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $path),
-                                          'react-dom/client' => \sprintf('%s/packages/astro-hydration/dist/compat.module.js?2.1.0-alpha3', $path),
-                                          'clsx' => \sprintf('%s/packages/astro-hydration/dist/clsx.js?2.1.0-alpha3', $path),
-                                          'class-variance-authority' => \sprintf('%s/packages/astro-hydration/dist/class-variance-authority.js?2.1.0-alpha3', $path),
-                                          'tailwind-merge' => \sprintf('%s/packages/astro-hydration/dist/tailwind-merge.js?2.1.0-alpha3', $path),
-                                          '@/lib/FormattedText' => \sprintf('%s/packages/astro-hydration/dist/FormattedText.js?2.1.0-alpha3', $path),
-                                          'next-image-standalone' => \sprintf('%s/packages/astro-hydration/dist/next-image-standalone.js?2.1.0-alpha3', $path),
-                                          '@/lib/utils' => \sprintf('%s/packages/astro-hydration/dist/utils.js?2.1.0-alpha3', $path),
-                                          '@drupal-api-client/json-api-client' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-client.js?2.1.0-alpha3', $path),
-                                          'drupal-jsonapi-params' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-params.js?2.1.0-alpha3', $path),
-                                          '@/lib/jsonapi-utils' => \sprintf('%s/packages/astro-hydration/dist/jsonapi-utils.js?2.1.0-alpha3', $path),
-                                          '@/lib/drupal-utils' => \sprintf('%s/packages/astro-hydration/dist/drupal-utils.js?2.1.0-alpha3', $path),
-                                          'swr' => \sprintf('%s/packages/astro-hydration/dist/swr.js?2.1.0-alpha3', $path),
-                                          '@drupal-canvas/astro-hydration/hydration-data' => \sprintf('%s/packages/astro-hydration/dist/hydration-data.js?2.1.0-alpha3', $path),
-                                          'drupal-canvas' => \sprintf('%s/packages/astro-hydration/dist/drupal-canvas.js?2.1.0-alpha3', $path),
-                                          'drupal-canvas/react' => \sprintf('%s/packages/astro-hydration/dist/drupal-canvas-react.js?2.1.0-alpha3', $path),
-                                          '@tailwindcss/typography' => \sprintf('%s/packages/astro-hydration/dist/tailwindcss-typography.js?2.1.0-alpha3', $path),
-                                        ],
-                                        ImportMapResponseAttachmentsProcessor::SCOPED_IMPORTS => [],
-                                      ],
+                                      '#import_maps' => $default_import_map,
                                       '#attached' => [
                                         'html_head_link' => [
                                           [
                                             [
                                               'rel' => 'modulepreload',
                                               'fetchpriority' => 'high',
-                                              'href' => \sprintf('%s/packages/astro-hydration/dist/signals.module.js?2.1.0-alpha3', $path),
+                                              'href' => \sprintf('%s/packages/astro-hydration/dist/preload-helper-12345678.js', $path),
                                             ],
                                           ],
                                           [
                                             [
                                               'rel' => 'modulepreload',
                                               'fetchpriority' => 'high',
-                                              'href' => \sprintf('%s/packages/astro-hydration/dist/preload-helper.js?2.1.0-alpha3', $path),
+                                              'href' => \sprintf('%s/packages/astro-hydration/dist/client-12345678.js', $path),
                                             ],
                                           ],
                                         ],
@@ -1528,7 +1503,7 @@ HTML,
           <a href="/" rel="home">Canvas Test Site</a>
     Drupal Canvas Test Site
 </div>
-<!-- canvas-end-68167e4a-9245-41be-b564-f1e1dcad1dec --><!-- canvas-start-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><canvas-island uid="2f57ba57-f32a-4a7b-9896-9d1104b446f1" component-url="::SITE_DIR_BASE_URL::/files/astro-island/zp6hEMcVLAQUXUUP3gsBwM5-MNs4_2kJ_7z16CTg1Sk.js" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My First Code Component&quot;,&quot;value&quot;:&quot;preact&quot;}"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" blocking="render"></script><script type="module" src="::SITE_DIR_BASE_URL::/files/astro-island/zp6hEMcVLAQUXUUP3gsBwM5-MNs4_2kJ_7z16CTg1Sk.js" blocking="render"></script></canvas-island><!-- canvas-end-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><!-- canvas-start-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><canvas-island uid="b4bc6c8f-66f7-458a-99a9-41c29b2801e7" component-url="::SITE_DIR_BASE_URL::/files/astro-island/dErbetE11Vm2Twy1AoP3OU8bws4QaYAih9Gd8PgRrm4.js" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;auto-save code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My Code Component with Auto-Save&quot;,&quot;value&quot;:&quot;preact&quot;}"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" blocking="render"></script><script type="module" src="::SITE_DIR_BASE_URL::/files/astro-island/dErbetE11Vm2Twy1AoP3OU8bws4QaYAih9Gd8PgRrm4.js" blocking="render"></script></canvas-island><!-- canvas-end-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><!-- canvas-start-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97 --><div  data-component-id="canvas_test_entity_reference_shape_alter:props-no-slots" style="font-family: Helvetica, Arial, sans-serif; width: 100%; height: 100vh; background-color: #f5f5f5; display: flex; justify-content: center; align-items: center; flex-direction: column; text-align: center; padding: 20px; box-sizing: border-box;">
+<!-- canvas-end-68167e4a-9245-41be-b564-f1e1dcad1dec --><!-- canvas-start-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><canvas-island uid="2f57ba57-f32a-4a7b-9896-9d1104b446f1" component-url="::SITE_DIR_BASE_URL::/files/astro-island/zp6hEMcVLAQUXUUP3gsBwM5-MNs4_2kJ_7z16CTg1Sk.js" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My First Code Component&quot;,&quot;value&quot;:&quot;preact&quot;}"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" blocking="render"></script><script type="module" src="::SITE_DIR_BASE_URL::/files/astro-island/zp6hEMcVLAQUXUUP3gsBwM5-MNs4_2kJ_7z16CTg1Sk.js" blocking="render"></script></canvas-island><!-- canvas-end-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><!-- canvas-start-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><canvas-island uid="b4bc6c8f-66f7-458a-99a9-41c29b2801e7" component-url="::SITE_DIR_BASE_URL::/files/astro-island/dErbetE11Vm2Twy1AoP3OU8bws4QaYAih9Gd8PgRrm4.js" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;auto-save code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My Code Component with Auto-Save&quot;,&quot;value&quot;:&quot;preact&quot;}"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" blocking="render"></script><script type="module" src="::SITE_DIR_BASE_URL::/files/astro-island/dErbetE11Vm2Twy1AoP3OU8bws4QaYAih9Gd8PgRrm4.js" blocking="render"></script></canvas-island><!-- canvas-end-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><!-- canvas-start-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97 --><div  data-component-id="canvas_test_entity_reference_shape_alter:props-no-slots" style="font-family: Helvetica, Arial, sans-serif; width: 100%; height: 100vh; background-color: #f5f5f5; display: flex; justify-content: center; align-items: center; flex-direction: column; text-align: center; padding: 20px; box-sizing: border-box;">
   <h1 style="font-size: 3em; margin: 0.5em 0; color: #333;"><!-- canvas-prop-start-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97/heading -->Clurichaun<!-- canvas-prop-end-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97/heading --></h1>
 </div>
 <!-- canvas-end-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97 --><!-- canvas-slot-end-e0b92f23-c177-4196-8fa4-3e837f99a357/the_body -->
@@ -1670,7 +1645,7 @@ HTML,
               <a href="/" rel="home">Canvas Test Site</a>
         Drupal Canvas Test Site
      </div>
-     <!-- canvas-end-68167e4a-9245-41be-b564-f1e1dcad1dec --><!-- canvas-start-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><canvas-island uid="2f57ba57-f32a-4a7b-9896-9d1104b446f1" component-url="/canvas/api/v0/auto-saves/js/js_component/my-cta" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My First Code Component&quot;,&quot;value&quot;:&quot;preact&quot;}" data-canvas-preview="true"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" blocking="render"></script><script type="module" src="/canvas/api/v0/auto-saves/js/js_component/my-cta" blocking="render"></script></canvas-island><!-- canvas-end-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><!-- canvas-start-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><canvas-island uid="b4bc6c8f-66f7-458a-99a9-41c29b2801e7" component-url="/canvas/api/v0/auto-saves/js/js_component/my-cta-with-auto-save" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;auto-save code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My Code Component with Auto-Save - Draft&quot;,&quot;value&quot;:&quot;preact&quot;}" data-canvas-preview="true"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client.js?2.1.0-alpha3" blocking="render"></script><script type="module" src="/canvas/api/v0/auto-saves/js/js_component/my-cta-with-auto-save" blocking="render"></script></canvas-island><!-- canvas-end-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><!-- canvas-start-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97 --><div  data-component-id="canvas_test_entity_reference_shape_alter:props-no-slots" style="font-family: Helvetica, Arial, sans-serif; width: 100%; height: 100vh; background-color: #f5f5f5; display: flex; justify-content: center; align-items: center; flex-direction: column; text-align: center; padding: 20px; box-sizing: border-box;">
+     <!-- canvas-end-68167e4a-9245-41be-b564-f1e1dcad1dec --><!-- canvas-start-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><canvas-island uid="2f57ba57-f32a-4a7b-9896-9d1104b446f1" component-url="/canvas/api/v0/auto-saves/js/js_component/my-cta" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My First Code Component&quot;,&quot;value&quot;:&quot;preact&quot;}" data-canvas-preview="true"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" blocking="render"></script><script type="module" src="/canvas/api/v0/auto-saves/js/js_component/my-cta" blocking="render"></script></canvas-island><!-- canvas-end-2f57ba57-f32a-4a7b-9896-9d1104b446f1 --><!-- canvas-start-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><canvas-island uid="b4bc6c8f-66f7-458a-99a9-41c29b2801e7" component-url="/canvas/api/v0/auto-saves/js/js_component/my-cta-with-auto-save" component-export="default" renderer-url="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" props="{&quot;text&quot;:&quot;\\&quot;Hello, from a \\\\\\&quot;auto-save code component\\\\\\&quot;!\\&quot;&quot;,&quot;href&quot;:&quot;\\&quot;https:\\\\\\/\\\\\\/example.com\\&quot;&quot;}" ssr="" client="only" opts="{&quot;name&quot;:&quot;My Code Component with Auto-Save - Draft&quot;,&quot;value&quot;:&quot;preact&quot;}" data-canvas-preview="true"><script type="module" src="::CANVAS_DIR_BASE_URL::/packages/astro-hydration/dist/canvas-client-12345678.js" blocking="render"></script><script type="module" src="/canvas/api/v0/auto-saves/js/js_component/my-cta-with-auto-save" blocking="render"></script></canvas-island><!-- canvas-end-b4bc6c8f-66f7-458a-99a9-41c29b2801e7 --><!-- canvas-start-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97 --><div  data-component-id="canvas_test_entity_reference_shape_alter:props-no-slots" style="font-family: Helvetica, Arial, sans-serif; width: 100%; height: 100vh; background-color: #f5f5f5; display: flex; justify-content: center; align-items: center; flex-direction: column; text-align: center; padding: 20px; box-sizing: border-box;">
       <h1 style="font-size: 3em; margin: 0.5em 0; color: #333;"><!-- canvas-prop-start-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97/heading -->Clurichaun<!-- canvas-prop-end-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97/heading --></h1>
      </div>
      <!-- canvas-end-9f09ecd8-ec65-408c-b5c8-ef036e6aeb97 --><!-- canvas-slot-end-e0b92f23-c177-4196-8fa4-3e837f99a357/the_body -->
@@ -1882,6 +1857,288 @@ HTML,
     catch (SubtreeInjectionException $e) {
       $this->assertSame($expected_tree_or_exception, $e->getMessage());
     }
+  }
+
+  /**
+   * Tests replacing linked inputs with static values, for a given host entity.
+   *
+   * @legacy-covers ::replaceLinkedInputsWithStaticValues
+   * @legacy-covers \Drupal\canvas\Plugin\Canvas\ComponentSource\JsonSchemaPropsComponentSourceBase::replaceInputsWithStaticValues
+   */
+  public function testReplaceLinkedInputsWithStaticValues(): void {
+    $this->enableModules(['node', 'field']);
+    $this->installConfig(['node']);
+    $this->installEntitySchema('node');
+    NodeType::create(['type' => 'article', 'name' => 'Article'])->save();
+    FieldStorageConfig::create([
+      'field_name' => 'body',
+      'type' => 'text_with_summary',
+      'entity_type' => 'node',
+      'cardinality' => 1,
+    ])->save();
+    FieldConfig::create([
+      'field_name' => 'body',
+      'entity_type' => 'node',
+      'bundle' => 'article',
+      'label' => 'Body',
+    ])->save();
+    $this->setUpCurrentUser(permissions: ['access content']);
+    $title_link = [
+      'sourceType' => PropSource::EntityField->value,
+      'expression' => 'ℹ︎␜entity:node:article␝title␞␟value',
+    ];
+    $body_link = [
+      'sourceType' => PropSource::EntityField->value,
+      'expression' => 'ℹ︎␜entity:node:article␝body␞␟processed',
+    ];
+    $row = static function (string $uuid, string $component_id, array $inputs, ?string $parent_uuid = NULL, ?string $slot = NULL): array {
+      $component = Component::load($component_id);
+      \assert($component instanceof ComponentInterface);
+      return [
+        'uuid' => $uuid,
+        'component_id' => $component_id,
+        'component_version' => $component->getActiveVersion(),
+        'inputs' => $inputs,
+        'parent_uuid' => $parent_uuid,
+        'slot' => $slot,
+      ];
+    };
+    $create_list = static function (array $rows): ComponentTreeItemList {
+      $list = self::staticallyCreateDanglingComponentTreeItemList(\Drupal::typedDataManager());
+      $list->setValue($rows);
+      return $list;
+    };
+    $inputs_of = static function (ComponentTreeItemList $list, string $uuid): array {
+      $inputs = $list->getComponentTreeItemByUuid($uuid)?->getInputs();
+      \assert(\is_array($inputs));
+      return $inputs;
+    };
+    $nested_slot_root = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c01';
+    $nested_child = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c02';
+    $cta = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c03';
+    $required_image = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c04';
+    $optional_image = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c05';
+    $untouched = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c06';
+    $formatted_body = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c07';
+    $tree = [
+      $row($nested_slot_root, 'sdc.canvas_test_sdc.props-slots', ['heading' => $title_link]),
+      $row($nested_child, 'sdc.canvas_test_sdc.props-no-slots', ['heading' => $title_link], $nested_slot_root, 'the_body'),
+      $row($cta, 'sdc.canvas_test_sdc.my-cta', ['text' => $title_link, 'href' => 'https://example.com/']),
+      $row($required_image, 'sdc.canvas_test_sdc.image-required-with-example', ['image' => $title_link]),
+      $row($optional_image, 'sdc.canvas_test_sdc.image-optional-without-example', ['image' => $title_link]),
+      $row($untouched, 'sdc.canvas_test_sdc.props-no-slots', ['heading' => 'Already static']),
+      $row($formatted_body, 'sdc.canvas_test_sdc.required-formatted-body', ['body' => $body_link]),
+    ];
+
+    $host = Node::create([
+      'type' => 'article',
+      'title' => 'Linked title',
+      'body' => ['value' => '<p>Linked body</p>', 'format' => 'canvas_html_block'],
+    ]);
+    $list = $create_list($tree);
+    self::assertContains(PropSource::EntityField->value, $list->getPropSourceTypes());
+    $list->replaceLinkedInputsWithStaticValues($host);
+
+    self::assertSame(['heading' => 'Linked title'], $inputs_of($list, $nested_slot_root));
+    self::assertSame(['heading' => 'Linked title'], $inputs_of($list, $nested_child));
+    self::assertEquals(['text' => 'Linked title', 'href' => 'https://example.com/'], $inputs_of($list, $cta));
+    $fallback = $inputs_of($list, $required_image);
+    self::assertSame(['image'], \array_keys($fallback));
+    self::assertSame(PropSource::DefaultRelativeUrl->value, $fallback['image']['sourceType']);
+    self::assertSame([], $inputs_of($list, $optional_image));
+    self::assertSame(['heading' => 'Already static'], $inputs_of($list, $untouched));
+    // Processed text evaluates to an object, but is stored as its markup.
+    self::assertSame(['body' => ['value' => '<p>Linked body</p>', 'format' => 'canvas_html_block']], $inputs_of($list, $formatted_body));
+    self::assertSame([], \array_intersect($list->getPropSourceTypes(), ComponentTreeItem::PROP_SOURCE_TYPES_FORBIDDEN_IN_CONTENT));
+    $replaced = $list->getValue();
+    $list->replaceLinkedInputsWithStaticValues($host);
+    self::assertSame($replaced, $list->getValue());
+
+    // A host without a value, or with an empty string: a required prop falls
+    // back to its example, an optional prop stays without a value instead of
+    // gaining its example.
+    foreach ([NULL, ''] as $empty_title) {
+      $untitled_host = Node::create(['type' => 'article', 'title' => $empty_title]);
+      $list = $create_list([
+        $row($nested_child, 'sdc.canvas_test_sdc.props-no-slots', ['heading' => $title_link]),
+        $row($optional_image, 'sdc.canvas_test_sdc.image-optional-with-example', ['image' => $title_link]),
+      ]);
+      $list->replaceLinkedInputsWithStaticValues($untitled_host);
+      self::assertSame(['heading' => 'There goes my hero'], $inputs_of($list, $nested_child));
+      self::assertSame([], $inputs_of($list, $optional_image));
+    }
+
+    // A user who may not access the linked value never gets it copied.
+    $this->setUpCurrentUser();
+    $list = $create_list([
+      $row($nested_child, 'sdc.canvas_test_sdc.props-no-slots', ['heading' => $title_link]),
+    ]);
+    $list->replaceLinkedInputsWithStaticValues($host);
+    self::assertSame(['heading' => 'There goes my hero'], $inputs_of($list, $nested_child));
+
+    // Linked image and media inputs: the evaluated value is the URL, alt text,
+    // width and height of the image, which none of the field types powering an
+    // image prop can store. Instead, the value of the field that is read gets
+    // copied, if that field has the same field type, and if it is an entity
+    // reference, targets the same entity type.
+    $this->setUpCurrentUser(permissions: ['access content', 'view media']);
+    $this->installEntitySchema('file');
+    $this->installEntitySchema('media');
+    $this->installSchema('file', ['file_usage']);
+    $this->createMediaType('image', ['id' => 'image']);
+    foreach ([
+      'field_image' => ['image', 1],
+      'field_images' => ['image', FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED],
+      'field_media' => ['entity_reference', 1],
+      'field_medias' => ['entity_reference', FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED],
+    ] as $field_name => [$field_type, $cardinality]) {
+      $is_reference = $field_type === 'entity_reference';
+      FieldStorageConfig::create([
+        'field_name' => $field_name,
+        'type' => $field_type,
+        'entity_type' => 'node',
+        'cardinality' => $cardinality,
+        'settings' => $is_reference ? ['target_type' => 'media'] : [],
+      ])->save();
+      FieldConfig::create([
+        'field_name' => $field_name,
+        'entity_type' => 'node',
+        'bundle' => 'article',
+        'label' => $field_name,
+        'settings' => $is_reference ? [
+          'handler' => 'default:media',
+          'handler_settings' => ['target_bundles' => ['image' => 'image']],
+        ] : [],
+      ])->save();
+    }
+    $files = [];
+    $media = [];
+    $test_files = $this->getTestFiles('image');
+    foreach ([0, 1, 2] as $i) {
+      $files[$i] = File::create([
+        // @phpstan-ignore-next-line
+        'uri' => $test_files[$i]->uri,
+      ]);
+      $files[$i]->save();
+      $media[$i] = Media::create([
+        'bundle' => 'image',
+        'name' => "Image $i",
+        'field_media_image' => [['target_id' => $files[$i]->id(), 'alt' => "Alt $i"]],
+      ]);
+      $media[$i]->save();
+    }
+    $image_props = '{src↠src_with_alternate_widths,alt↠alt,width↠width,height↠height}';
+    $link = static fn (string $expression): array => [
+      'sourceType' => PropSource::EntityField->value,
+      'expression' => $expression,
+    ];
+    $image_field_link = $link("ℹ︎␜entity:node:article␝field_image␞␟$image_props");
+    $images_field_link = $link("ℹ︎␜entity:node:article␝field_images␞␟$image_props");
+    $media_link = $link("ℹ︎␜entity:node:article␝field_media␞␟entity␜␜entity:media:image␝field_media_image␞␟$image_props");
+    $medias_link = $link("ℹ︎␜entity:node:article␝field_medias␞␟entity␜␜entity:media:image␝field_media_image␞␟$image_props");
+    $second_media_link = $link("ℹ︎␜entity:node:article␝field_medias␞1␟entity␜␜entity:media:image␝field_media_image␞␟$image_props");
+    $image_host_values = [
+      'type' => 'article',
+      'title' => 'Image host',
+      'field_image' => [['target_id' => $files[0]->id(), 'alt' => 'Image field alt']],
+      'field_images' => [
+        ['target_id' => $files[0]->id(), 'alt' => 'First image field alt'],
+        ['target_id' => $files[1]->id(), 'alt' => 'Second image field alt'],
+      ],
+      'field_media' => [['target_id' => $media[0]->id()]],
+      'field_medias' => [['target_id' => $media[1]->id()], ['target_id' => $media[2]->id()]],
+    ];
+    $image_host = Node::create($image_host_values);
+    $image_component = 'sdc.canvas_test_sdc.image-required-with-example';
+    $gallery_component = 'sdc.canvas_test_sdc.image-gallery';
+    // Replaces a linked input and returns what is stored instead. A stored
+    // value must evaluate to what the linked input evaluated to, and replacing
+    // again must not change anything.
+    $replace = function (string $component_id, string $prop_name, array $linked_input, Node $host_entity) use ($row, $create_list, $inputs_of): mixed {
+      $uuid = '2a5b1f0e-3e68-4b0a-8d57-1b4a7a6f3c08';
+      $list = $create_list([$row($uuid, $component_id, [$prop_name => $linked_input])]);
+      $list->replaceLinkedInputsWithStaticValues($host_entity);
+      $replaced = $list->getValue();
+      $list->replaceLinkedInputsWithStaticValues($host_entity);
+      self::assertSame($replaced, $list->getValue());
+      $stored_input = $inputs_of($list, $uuid)[$prop_name];
+      if (!isset($stored_input['sourceType'])) {
+        /** @var array{sourceType: string, expression: string} $linked_input */
+        $linked_source = PropSource::parse($linked_input);
+        $component_source = Component::load($component_id)?->getComponentSource();
+        self::assertInstanceOf(JsonSchemaPropsComponentSourceBase::class, $component_source);
+        self::assertSame(
+          $linked_source->evaluate($host_entity, is_required: FALSE)->value,
+          $component_source->getDefaultStaticPropSource($prop_name, validate_prop_name: FALSE)->withValue($stored_input)->evaluate($host_entity, is_required: FALSE)->value,
+        );
+      }
+      return $stored_input;
+    };
+    $file_id = static fn (int $i): int => (int) $files[$i]->id();
+    $media_id = static fn (int $i): int => (int) $media[$i]->id();
+
+    // The image components were generated when no media type existed: an image
+    // prop is stored in an `image` field, which references a file.
+    // - An image field stores the same.
+    self::assertSame(
+      ['target_id' => $file_id(0), 'alt' => 'Image field alt', 'width' => NULL, 'height' => NULL],
+      $replace($image_component, 'image', $image_field_link, $image_host),
+    );
+    // - A media reference field leads to an image field, which stores the same.
+    self::assertSame(
+      ['target_id' => $file_id(0), 'alt' => 'Alt 0', 'width' => 40, 'height' => 20],
+      $replace($image_component, 'image', $media_link, $image_host),
+    );
+    // - A single item of a multiple-cardinality media reference field leads to
+    //   that media's image field.
+    self::assertSame($file_id(2), $replace($image_component, 'image', $second_media_link, $image_host)['target_id']);
+    // - An image URI prop is stored in an `image` field too: an image field
+    //   linked through its URL stores the same.
+    self::assertSame(
+      ['target_id' => $file_id(0), 'alt' => 'Image field alt'],
+      $replace('sdc.canvas_test_sdc.card-with-local-image', 'src', $link('ℹ︎␜entity:node:article␝field_image␞␟src_with_alternate_widths'), $image_host),
+    );
+    // - A multiple-cardinality image field gets copied item by item.
+    self::assertSame(
+      [
+        ['target_id' => $file_id(0), 'alt' => 'First image field alt', 'width' => NULL, 'height' => NULL],
+        ['target_id' => $file_id(1), 'alt' => 'Second image field alt', 'width' => NULL, 'height' => NULL],
+      ],
+      $replace($gallery_component, 'images', $images_field_link, $image_host),
+    );
+
+    // Regenerating the components now that a media type exists: an image prop
+    // is stored in a media reference field.
+    $this->generateComponentConfig();
+    // - A media reference field stores the same.
+    self::assertSame(['target_id' => $media_id(0)], $replace($image_component, 'image', $media_link, $image_host));
+    // - A single item of a multiple-cardinality media reference field too.
+    self::assertSame(['target_id' => $media_id(2)], $replace($image_component, 'image', $second_media_link, $image_host));
+    // - A multiple-cardinality media reference field gets copied item by item.
+    self::assertSame(
+      [['target_id' => $media_id(1)], ['target_id' => $media_id(2)]],
+      $replace($gallery_component, 'images', $medias_link, $image_host),
+    );
+    // - An image field references a file, not media: it falls back.
+    self::assertSame(
+      PropSource::DefaultRelativeUrl->value,
+      $replace($image_component, 'image', $image_field_link, $image_host)['sourceType'],
+    );
+    // A user who may not access the referenced media never gets it copied.
+    $this->setUpCurrentUser(permissions: ['access content']);
+    self::assertSame(
+      PropSource::DefaultRelativeUrl->value,
+      $replace($image_component, 'image', $media_link, $image_host)['sourceType'],
+    );
+    // - A list in which one media the user may not access is not copied at all:
+    //   evaluating the linked input is denied, so it falls back.
+    $this->setUpCurrentUser(permissions: ['access content', 'view media']);
+    $media[2]->setUnpublished()->save();
+    $image_host = Node::create($image_host_values);
+    self::assertSame(
+      PropSource::DefaultRelativeUrl->value,
+      $replace($gallery_component, 'images', $medias_link, $image_host)['sourceType'],
+    );
   }
 
   /**

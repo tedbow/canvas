@@ -5,7 +5,7 @@ info:
   description: API Spec for the Canvas Headless submodule
   version: 0.x
 
-# All routes except the public content endpoint require Drupal session
+# All routes except the public content endpoints default to Drupal session
 # authentication. The session cookie name is site-specific, so represent the
 # complete Cookie header rather than declaring a fixed cookie name.
 security:
@@ -46,6 +46,12 @@ paths:
           in: query
           required: false
           description: Optional page variant editor preview selector.
+          schema:
+            type: string
+        - name: pattern
+          in: query
+          required: false
+          description: Optional pattern preview selector. Renders the pattern's auto-save unless excludeAutoSave is true.
           schema:
             type: string
         - name: excludeAutoSave
@@ -284,7 +290,11 @@ paths:
         - `path`
         - `entity_type` + `entity`
 
-        Cookie authentication and an X-CSRF-Token request header are required.
+        Cookie authentication, an X-CSRF-Token request header and an
+        X-Canvas-Workspace request header are required. An assertion minted in
+        a named workspace carries it as its `workspace` claim, and its
+        `renewUrl` names the workspace in a `staging_workspace` query
+        parameter. A workspace the session no longer works in returns 409.
       parameters:
         - name: path
           in: query
@@ -341,6 +351,7 @@ paths:
                 enum: [0, 1]
             default: false
         - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/CanvasWorkspace'
       responses:
         '200':
           description: Preview assertion minted.
@@ -360,13 +371,18 @@ paths:
           $ref: '#/components/responses/DrupalErrorResponse'
         '404':
           $ref: '#/components/responses/DrupalErrorResponse'
+        '409':
+          $ref: '#/components/responses/DrupalErrorResponse'
 
   /canvas-headless/renew:
     get:
       summary: Renew preview session via redirect
       description: |
         Mints a fresh preview URL for a relative path and redirects the user
-        back into the configured headless frontend.
+        back into the configured headless frontend. The URL comes from the
+        `renewUrl` claim of a preview assertion, which names the workspace the
+        assertion was minted in. When the session has since moved to another
+        workspace, or the workspace was deleted, the response is a 409.
       parameters:
         - name: path
           in: query
@@ -376,6 +392,15 @@ paths:
             type: string
             examples:
               - /node/7
+        - name: staging_workspace
+          in: query
+          required: true
+          description: The workspace the expiring assertion was minted in, `canvas_default` for the Canvas drafts.
+          schema:
+            type: string
+            examples:
+              - canvas_default
+              - spring_campaign
       responses:
         '302':
           description: Redirect to frontend draft URL with fresh assertion.
@@ -389,10 +414,16 @@ paths:
           $ref: '#/components/responses/DrupalErrorResponse'
         '403':
           $ref: '#/components/responses/DrupalErrorResponse'
+        '409':
+          $ref: '#/components/responses/DrupalErrorResponse'
 
   /canvas/api/v0/headless/frontends:
     get:
       summary: Get configured headless frontends
+      description: Requires headless preview access or frontend administration. Does not synchronize components or check connectivity.
+      security:
+        - DrupalSessionCookie: []
+        - CanvasBearer: []
       responses:
         '200':
           description: Ordered frontend list.
@@ -407,6 +438,9 @@ paths:
       description: |
         Replaces the entire ordered list of configured frontend URLs.
         Cookie authentication and an X-CSRF-Token request header are required.
+        Requires frontend administration and the loaded frontendUrlsHash.
+        A stale hash is rejected; association-only updates do not change it.
+        The request contains only URLs; the response includes stored associations.
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
       requestBody:
@@ -414,7 +448,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/FrontendsPayload'
+              $ref: '#/components/schemas/FrontendsUpdate'
       responses:
         '200':
           description: Updated frontend list.
@@ -430,12 +464,93 @@ paths:
                 $ref: '#/components/schemas/ErrorMessage'
         '403':
           $ref: '#/components/responses/DrupalErrorResponse'
+        '409':
+          description: The ordered URL list changed. Refresh and reapply the edit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorMessage'
+        '503':
+          description: Another frontend configuration write is in progress.
         '422':
           description: Invalid or duplicate frontend URL.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorMessage'
+
+    post:
+      summary: Register a frontend or make it the default
+      description: Requires frontend administration. Canonical duplicates succeed without changes. Default selection preserves associations and other entries' relative order. Browser requests require the CSRF header.
+      security:
+        - DrupalSessionCookie: []
+        - CanvasBearer: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                default:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: Canonical URL and registration outcome.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendAdditionResponse'
+        '400':
+          description: Invalid request shape.
+        '403':
+          $ref: '#/components/responses/DrupalErrorResponse'
+        '422':
+          description: Invalid frontend URL.
+        '503':
+          description: Another frontend configuration write is in progress.
+    delete:
+      summary: Remove a frontend
+      description: Requires frontend administration. Missing URLs succeed without changes. Removal drops only the registration and associations, not components, content, or tokens. Browser requests require the CSRF header.
+      security:
+        - DrupalSessionCookie: []
+        - CanvasBearer: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  format: uri
+      responses:
+        '200':
+          description: Canonical URL, removal outcome, and the new default if it changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendRemovalResponse'
+        '400':
+          description: Invalid request shape.
+        '403':
+          $ref: '#/components/responses/DrupalErrorResponse'
+        '422':
+          description: Invalid frontend URL.
+        '503':
+          description: Another frontend configuration write is in progress.
 
   /canvas/api/v0/headless/components/sync/start:
     post:
@@ -889,7 +1004,7 @@ components:
     FrontendEntry:
       type: object
       additionalProperties: false
-      required: [url]
+      required: [url, components]
       properties:
         url:
           type: string
@@ -903,12 +1018,59 @@ components:
     FrontendsPayload:
       type: object
       additionalProperties: false
-      required: [frontends]
+      required: [frontends, frontendUrlsHash]
       properties:
+        frontendUrlsHash:
+          type: string
+          description: Hash of ordered frontend URLs, required for whole-list PATCH.
         frontends:
           type: array
           items:
             $ref: '#/components/schemas/FrontendEntry'
+
+    FrontendsUpdate:
+      type: object
+      additionalProperties: false
+      required: [frontends, frontendUrlsHash]
+      properties:
+        frontendUrlsHash:
+          type: string
+          description: Hash returned with the ordered frontend list before editing.
+        frontends:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [url]
+            properties:
+              url:
+                type: string
+                format: uri
+                description: Absolute HTTP(S) URL without trailing slash.
+
+    FrontendAdditionResponse:
+      type: object
+      additionalProperties: false
+      required: [url, changed]
+      properties:
+        url:
+          type: string
+        changed:
+          type: boolean
+
+    FrontendRemovalResponse:
+      type: object
+      additionalProperties: false
+      required: [url, removed]
+      properties:
+        url:
+          type: string
+        removed:
+          type: boolean
+        newDefault:
+          type: [string, 'null']
+          format: uri
+          description: Present only when the default was removed. Null if no frontend remains.
 
     SyncFrontendRequest:
       type: object
@@ -1094,8 +1256,22 @@ components:
       description: CSRF token obtained from Drupal's `/session/token` endpoint.
       schema:
         type: string
+    CanvasWorkspace:
+      name: X-Canvas-Workspace
+      in: header
+      required: true
+      description: The workspace the client works in, as the Canvas UI sends it, `canvas_default` for the Canvas drafts, or `live` for the published site.
+      schema:
+        type: string
+        examples:
+          - canvas_default
+          - spring_campaign
 
   securitySchemes:
+    CanvasBearer:
+      type: http
+      scheme: bearer
+      description: Canvas OAuth token with the canvas:headless:frontends scope for listing and managing frontend registrations.
     DrupalSessionCookie:
       type: apiKey
       in: header

@@ -52,11 +52,6 @@ abstract class CanvasKernelTestBase extends KernelTestBase {
   use WorkspacesSchemaTestTrait;
 
   /**
-   * {@inheritdoc}
-   */
-  protected $strictConfigSchema = TRUE;
-
-  /**
    * Minimal set of modules that must be installed for Canvas kernel tests.
    */
   public const CANVAS_KERNEL_TEST_MINIMAL_MODULES = [
@@ -109,13 +104,21 @@ abstract class CanvasKernelTestBase extends KernelTestBase {
     // @see canvas_install()
     // @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::persistStagedEntity()
     $this->installWorkspacesSchema();
-    $this->container->get(ThemeInstallerInterface::class)->install(['stark']);
+    // Install the system configuration before the theme. Installing a theme
+    // creates the path-based breadcrumb builder, which keeps the system.site
+    // configuration it loads. If that configuration does not exist yet, the
+    // builder keeps an empty copy.
+    // @todo Install the theme first again once https://www.drupal.org/project/drupal/issues/3644916 is fixed.
+    // @see \Drupal\system\PathBasedBreadcrumbBuilder::__construct()
     $this->installConfig([
       // Needed for date formats.
       // @see core/modules/system/config/install/core.date_format.html_date.yml
       // @see core/modules/system/config/install/core.date_format.html_datetime.yml
       // @see \Drupal\datetime\Plugin\Field\FieldWidget\DateTimeDefaultWidget::formElement()
       'system',
+    ]);
+    $this->container->get(ThemeInstallerInterface::class)->install(['stark']);
+    $this->installConfig([
       // Canvas' default config includes:
       // - an image style needed by many tests.
       // - the global asset library

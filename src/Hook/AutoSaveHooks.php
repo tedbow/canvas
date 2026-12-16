@@ -30,6 +30,21 @@ class AutoSaveHooks {
   }
 
   /**
+   * Implements hook_module_preuninstall().
+   */
+  #[Hook('module_preuninstall')]
+  public function modulePreuninstall(string $module, bool $is_syncing): void {
+    if ($module !== 'canvas') {
+      return;
+    }
+
+    $this->autoSaveManager->deleteAll();
+    // Main holds only Canvas drafts and uses the Canvas workspace provider, so
+    // it does not outlive Canvas.
+    WorkspaceAutoSaveRevisionHooks::deleteMainWorkspaceOnUninstall();
+  }
+
+  /**
    * Implements hook_entity_delete().
    */
   #[Hook('entity_delete')]
