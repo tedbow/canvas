@@ -110,7 +110,8 @@ final class CanvasWorkspacePublisher {
    * transaction. Every publish subscriber then sees a workspace that holds
    * exactly the selection: only the selected changes are validated, promoted
    * and cleaned up, and the other pending changes stay in their workspace. A
-   * failure rolls everything back, the move included.
+   * failure rolls everything back, the move included. A selection of
+   * everything that is pending publishes the workspace itself.
    *
    * Access is checked as in ::publish(), on the workspace the selection is
    * in. No user has access to the temporary workspace. Publish subscribers
@@ -152,6 +153,12 @@ final class CanvasWorkspacePublisher {
     if (!$selection_access->isAllowed()) {
       $reason = $selection_access instanceof AccessResultReasonInterface ? $selection_access->getReason() : '';
       throw new WorkspacePublishException($reason !== '' ? $reason : \sprintf('A selection of the pending changes of the "%s" workspace cannot be published.', (string) $workspace->label()));
+    }
+    // Nothing would stay behind: publish the workspace itself, so subscribers
+    // to the publish events treat it as published.
+    if ($this->workspaceAutoSave->isWholeWorkspace($workspace_id, $auto_save_keys)) {
+      $this->publish($workspace_id);
+      return \count($auto_save_keys);
     }
     $storage = $this->entityTypeManager->getStorage('workspace');
     $temporary_id = CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . \bin2hex(\random_bytes(8));

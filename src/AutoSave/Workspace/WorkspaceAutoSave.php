@@ -1616,12 +1616,107 @@ final class WorkspaceAutoSave {
   public function moveDrafts(string $source_workspace_id, string $target_workspace_id, array $auto_save_keys): void {
     $list = $this->getAllList($source_workspace_id);
     $prefix_length = \strlen($source_workspace_id) + 1;
+    [$tracked_ids, $target_keys, $moved_data] = $this->resolveSelection($source_workspace_id, $auto_save_keys, $list);
+    // Only config drafts have a marker, so most keys find none.
+    foreach ($target_keys as $target_key) {
+      foreach ($this->markers->retarget($source_workspace_id, $target_workspace_id, $target_key) as $marker_id) {
+        $tracked_ids[AutoSaveDraftMarker::ENTITY_TYPE_ID][$marker_id] = $marker_id;
+      }
+    }
+
+    foreach ($tracked_ids as $entity_type_id => $entity_ids) {
+      $this->workspaceAssociation()->moveTrackedEntities($source_workspace_id, $target_workspace_id, $entity_type_id, \array_values($entity_ids));
+    }
+    foreach ($target_keys as $target_key) {
+      $this->store->moveTarget($source_workspace_id, $target_workspace_id, $target_key);
+    }
+
+    // Stored violations are keyed by workspace.
+    // @see \Drupal\canvas\AutoSave\AutoSaveManager::getAutoSaveKey()
+    // @see \Drupal\canvas\AutoSave\AutoSaveManager::componentInstanceViolationsKey()
+    $component_uuids = [];
+    \array_walk_recursive($moved_data, static function (mixed $value, int|string $key) use (&$component_uuids): void {
+      if ($key === 'uuid' && \is_string($value)) {
+        $component_uuids[] = $value;
+      }
+    });
+    $rekey = function (string $collection, array $suffixes) use ($source_workspace_id, $target_workspace_id): void {
+      $store = $this->keyValueFactory->get($collection);
+      foreach (\array_unique($suffixes) as $suffix) {
+        $source_key = $source_workspace_id . ':' . $suffix;
+        if ($store->has($source_key)) {
+          $store->set($target_workspace_id . ':' . $suffix, $store->get($source_key));
+          $store->delete($source_key);
+        }
+      }
+    };
+    $rekey(AutoSaveManager::FORM_VIOLATIONS_STORE, \array_map(
+      static fn (string $key): string => \substr($key, $prefix_length),
+      \array_filter(\array_keys($list), static function (string $key) use ($tracked_ids, $target_keys, $list, $prefix_length): bool {
+        $entry = $list[$key];
+        return isset($tracked_ids[$entry['entity_type']][(string) $entry['entity_id']]) || \in_array(\substr($key, $prefix_length), $target_keys, TRUE);
+      }),
+    ));
+    $rekey(AutoSaveManager::COMPONENT_INSTANCE_FORM_VIOLATIONS_STORE, $component_uuids);
+
+    $this->cacheTagsInvalidator->invalidateTags([AutoSaveManager::CACHE_TAG]);
+    $this->cache->deleteAll();
+  }
+
+  /**
+   * Whether a selection holds everything that is pending in a workspace.
+   *
+   * Also counts what the pending list does not show, so that a publish of the
+   * whole workspace ships the selection and nothing else.
+   *
+   * @param string $workspace_id
+   *   The workspace that holds the pending changes.
+   * @param list<string> $auto_save_keys
+   *   The auto-save keys of the selected pending changes.
+   *
+   * @throws \InvalidArgumentException
+   *   When a key is not in the pending list of the workspace.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   */
+  public function isWholeWorkspace(string $workspace_id, array $auto_save_keys): bool {
+    [$selected_ids, $selected_keys] = $this->resolveSelection($workspace_id, $auto_save_keys, $this->getAllList($workspace_id));
+    foreach ($this->workspaceAssociation()->getTrackedEntities($workspace_id) as $entity_type_id => $entity_ids) {
+      // A marker stands for a fallback row, which is compared below.
+      if ($entity_type_id !== AutoSaveDraftMarker::ENTITY_TYPE_ID && \array_diff($entity_ids, $selected_ids[$entity_type_id] ?? []) !== []) {
+        return FALSE;
+      }
+    }
+    return \array_diff($this->store->targetKeys($workspace_id), $selected_keys) === [];
+  }
+
+  /**
+   * Finds everything Canvas keeps for a selection of pending changes.
+   *
+   * @param string $source_workspace_id
+   *   The workspace that holds the pending changes.
+   * @param list<string> $auto_save_keys
+   *   The auto-save keys of the selected pending changes.
+   * @param array<string, array<string, mixed>> $list
+   *   The pending list of the workspace.
+   *
+   * @return array{array<string, array<string, string>>, list<string>, list<mixed>}
+   *   The IDs of the entities core tracks, without draft markers, keyed by
+   *   entity type ID; the fallback store keys; and the data of the drafts.
+   *
+   * @throws \InvalidArgumentException
+   *   When a key is not in the pending list of the workspace.
+   *
+   * @see ::moveDrafts()
+   */
+  private function resolveSelection(string $source_workspace_id, array $auto_save_keys, array $list): array {
+    $prefix_length = \strlen($source_workspace_id) + 1;
     $store_keys = $this->store->targetKeys($source_workspace_id);
     // The entity IDs core tracks, keyed by entity type ID.
     $tracked_ids = [];
-    // The fallback store keys to move.
+    // The fallback store keys.
     $target_keys = [];
-    // The data of every moved draft, to find its component instances in.
+    // The data of every draft, to find its component instances in.
     $moved_data = [];
     foreach ($auto_save_keys as $auto_save_key) {
       $entry = $list[$auto_save_key] ?? throw new \InvalidArgumentException(\sprintf('"%s" is not a pending change of the "%s" workspace.', $auto_save_key, $source_workspace_id));
@@ -1662,49 +1757,8 @@ final class WorkspaceAutoSave {
           }
         }
       }
-      foreach ($this->markers->retarget($source_workspace_id, $target_workspace_id, $base_key) as $marker_id) {
-        $tracked_ids[AutoSaveDraftMarker::ENTITY_TYPE_ID][$marker_id] = $marker_id;
-      }
     }
-
-    foreach ($tracked_ids as $entity_type_id => $entity_ids) {
-      $this->workspaceAssociation()->moveTrackedEntities($source_workspace_id, $target_workspace_id, $entity_type_id, \array_values($entity_ids));
-    }
-    $target_keys = \array_unique($target_keys);
-    foreach ($target_keys as $target_key) {
-      $this->store->moveTarget($source_workspace_id, $target_workspace_id, $target_key);
-    }
-
-    // Stored violations are keyed by workspace.
-    // @see \Drupal\canvas\AutoSave\AutoSaveManager::getAutoSaveKey()
-    // @see \Drupal\canvas\AutoSave\AutoSaveManager::componentInstanceViolationsKey()
-    $component_uuids = [];
-    \array_walk_recursive($moved_data, static function (mixed $value, int|string $key) use (&$component_uuids): void {
-      if ($key === 'uuid' && \is_string($value)) {
-        $component_uuids[] = $value;
-      }
-    });
-    $rekey = function (string $collection, array $suffixes) use ($source_workspace_id, $target_workspace_id): void {
-      $store = $this->keyValueFactory->get($collection);
-      foreach (\array_unique($suffixes) as $suffix) {
-        $source_key = $source_workspace_id . ':' . $suffix;
-        if ($store->has($source_key)) {
-          $store->set($target_workspace_id . ':' . $suffix, $store->get($source_key));
-          $store->delete($source_key);
-        }
-      }
-    };
-    $rekey(AutoSaveManager::FORM_VIOLATIONS_STORE, \array_map(
-      static fn (string $key): string => \substr($key, $prefix_length),
-      \array_filter(\array_keys($list), static function (string $key) use ($tracked_ids, $target_keys, $list, $prefix_length): bool {
-        $entry = $list[$key];
-        return isset($tracked_ids[$entry['entity_type']][(string) $entry['entity_id']]) || \in_array(\substr($key, $prefix_length), $target_keys, TRUE);
-      }),
-    ));
-    $rekey(AutoSaveManager::COMPONENT_INSTANCE_FORM_VIOLATIONS_STORE, $component_uuids);
-
-    $this->cacheTagsInvalidator->invalidateTags([AutoSaveManager::CACHE_TAG]);
-    $this->cache->deleteAll();
+    return [$tracked_ids, \array_values(\array_unique($target_keys)), $moved_data];
   }
 
   /**

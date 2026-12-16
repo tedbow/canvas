@@ -19,6 +19,8 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
 use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Form\FormBuilderInterface;
+use Drupal\Core\Form\FormState;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Core\Session\SessionConfigurationInterface;
 use Drupal\Core\Url;
@@ -1071,11 +1073,29 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
 
     // A workflow that allows a selection does so only once the workspace is
     // approved: the approval then covers every change.
-    $workflow = Workflow::load(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
-    self::assertInstanceOf(Workflow::class, $workflow);
-    $type = $workflow->getTypePlugin();
-    $type->setConfiguration(['allow_partial_publish' => TRUE] + $type->getConfiguration());
-    $workflow->save();
+    $set_partial_publish = function (bool $allow): void {
+      $workflow = Workflow::load(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
+      self::assertInstanceOf(Workflow::class, $workflow);
+      $states = $workflow->getTypePlugin()->getStates();
+      $transitions = $workflow->getTypePlugin()->getTransitions();
+      $form_object = $this->container->get(EntityTypeManagerInterface::class)->getFormObject('workflow', 'edit')->setEntity($workflow);
+      $form_state = (new FormState())->setValues([
+        'label' => $workflow->label(),
+        'id' => $workflow->id(),
+        'states' => \array_map(static fn ($state): array => ['weight' => $state->weight()], $states),
+        'transitions' => \array_map(static fn ($transition): array => ['weight' => $transition->weight()], $transitions),
+        // NULL is how a programmatic submission leaves a checkbox unchecked.
+        'type_settings' => ['allow_partial_publish' => $allow ? TRUE : NULL],
+        'op' => 'Save',
+      ]);
+      $this->container->get(FormBuilderInterface::class)->submitForm($form_object, $form_state);
+      self::assertSame([], $form_state->getErrors());
+      $saved = $this->container->get(EntityTypeManagerInterface::class)->getStorage('workflow')->loadUnchanged(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
+      self::assertInstanceOf(Workflow::class, $saved);
+      self::assertSame($allow, $saved->getTypePlugin()->getConfiguration()['allow_partial_publish']);
+      self::assertEquals(\array_keys($states), \array_keys($saved->getTypePlugin()->getStates()));
+    };
+    $set_partial_publish(TRUE);
     $workspace = $this->campaign();
     $workspace->set('canvas_workspace_status', WorkspaceReview::STATUS_IN_REVIEW);
     $workspace->save();
@@ -1095,12 +1115,19 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertTrue($this->review()->isApproved($this->campaign()));
     self::assertNotNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
 
+    // A selection of all that is left publishes the workspace itself: the
+    // approval is consumed and the schedule is cleared.
+    [$kept_key] = \array_keys($workspace_auto_save->getAllList('campaign'));
+    self::assertSame(1, $publisher->publishSelected('campaign', [$kept_key]));
+    self::assertSame('kept, draft', $live_name($kept));
+    self::assertFalse($this->review()->isApproved($this->campaign()));
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
+    $workspace_manager->executeInWorkspace('campaign', function () use ($kept): void {
+      $this->container->get(AutoSaveManager::class)->saveEntity((clone $kept)->set('name', 'kept, second draft'));
+    });
+
     // A workspace without a review workflow has no review to protect.
-    $workflow = Workflow::load(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
-    self::assertInstanceOf(Workflow::class, $workflow);
-    $type = $workflow->getTypePlugin();
-    $type->setConfiguration(['allow_partial_publish' => FALSE] + $type->getConfiguration());
-    $workflow->save();
+    $set_partial_publish(FALSE);
     self::assertFalse($can_select());
     $workspace = $this->campaign();
     $workspace->set('canvas_review_workflow', NULL);
@@ -1108,7 +1135,7 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertTrue($can_select());
     [$kept_key] = \array_keys($workspace_auto_save->getAllList('campaign'));
     self::assertSame(1, $publisher->publishSelected('campaign', [$kept_key]));
-    self::assertSame('kept, draft', $live_name($kept));
+    self::assertSame('kept, second draft', $live_name($kept));
   }
 
 }

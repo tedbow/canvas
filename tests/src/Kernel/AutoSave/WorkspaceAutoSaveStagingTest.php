@@ -29,8 +29,6 @@ use Drupal\canvas\EventSubscriber\AutoSave\AutoSaveWorkspacePublishSubscriber;
 use Drupal\canvas\Exception\Workspace\WorkspaceConflictException;
 use Drupal\canvas\Exception\Workspace\WorkspaceEntityLockedException;
 use Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException;
-use Drupal\canvas\Health\Doctor;
-use Drupal\canvas\Health\HealthCheck;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\canvas\Plugin\Validation\Constraint\AutoSaveEntityConflictConstraint;
 use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
@@ -3853,7 +3851,11 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     $config_key = $this->stageValidConfigDraft('campaign');
     $valid_key = "campaign:entity_test_mulrevpub:{$valid->id()}:en";
     $invalid_key = "campaign:entity_test_mulrevpub:{$invalid->id()}:en";
-    $pending = [$valid_key, $invalid_key, "campaign:$config_key"];
+    // A draft no selection below holds: a selection of everything would publish
+    // the workspace itself.
+    $never_selected = $this->stageContentDraft('campaign');
+    $never_selected_key = "campaign:entity_test_mulrevpub:{$never_selected->id()}:en";
+    $pending = [$valid_key, $invalid_key, $never_selected_key, "campaign:$config_key"];
     self::assertSame($pending, $this->pendingKeys('campaign'));
     self::assertTrue($key_value->has($invalid_key));
     $marker_ids = $this->markerIds('campaign');
@@ -3922,7 +3924,7 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     $component = $this->container->get(EntityTypeManagerInterface::class)->getStorage(JavaScriptComponent::ENTITY_TYPE_ID)->loadUnchanged('hero');
     self::assertInstanceOf(JavaScriptComponent::class, $component);
     self::assertSame('console.log("draft")', $component->get('js')['original']);
-    self::assertSame([$invalid_key], $this->pendingKeys('campaign'));
+    self::assertSame([$invalid_key, $never_selected_key], $this->pendingKeys('campaign'));
     self::assertTrue($key_value->has($invalid_key));
     self::assertSame([], $this->temporaryWorkspaceIds());
   }
@@ -3970,6 +3972,59 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertInstanceOf(PathAlias::class, $alias);
     self::assertTrue($alias->isDefaultRevision());
     self::assertSame('/staged-alias', $alias->getAlias());
+  }
+
+  /**
+   * A translation that the pending list hides is not published unannounced.
+   *
+   * The selection names every listed change, but not all that is pending, so
+   * it must not be treated as the whole workspace.
+   *
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::isWholeWorkspace()
+   */
+  public function testPublishSelectedLeavesHiddenTranslation(): void {
+    $variant = $this->createLiveTranslatablePageVariant();
+    $language_manager = $this->container->get(LanguageManagerInterface::class);
+    self::assertInstanceOf(ConfigurableLanguageManagerInterface::class, $language_manager);
+    $this->autoSaveManager()->saveEntity($variant->getTranslation('fr')->setData('label', 'Héros'));
+    $entity = $this->stageContentDraft(AutoSaveWorkspace::ID);
+    $keys = \array_keys($this->autoSaveManager()->getAllAutoSaveList(with_entities: FALSE, with_conflicts: FALSE));
+    self::assertCount(1, $keys);
+
+    $workspace_auto_save = $this->container->get(WorkspaceAutoSave::class);
+    self::assertFalse($workspace_auto_save->isWholeWorkspace(AutoSaveWorkspace::ID, $keys));
+    $this->canvasPublisher()->publishSelected(AutoSaveWorkspace::ID, $keys);
+    self::assertSame('campaign draft', $this->liveName($entity));
+    self::assertTrue($language_manager->getLanguageConfigOverride('fr', $variant->getConfigDependencyName())->isNew());
+    self::assertCount(1, $this->container->get(AutoSaveFallbackStore::class)->getAllDrafts(AutoSaveWorkspace::ID));
+  }
+
+  /**
+   * A selection of everything publishes the workspace itself.
+   *
+   * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::isWholeWorkspace()
+   */
+  public function testPublishSelectedEverything(): void {
+    Workspace::create(['id' => 'campaign', 'label' => 'Campaign'])->save();
+    $published_ids = [];
+    $this->container->get(EventDispatcherInterface::class)->addListener(WorkspacePrePublishEvent::class, static function (WorkspacePrePublishEvent $event) use (&$published_ids): void {
+      $published_ids[] = (string) $event->getWorkspace()->id();
+    });
+    $first = $this->stageContentDraft('campaign');
+    $this->stageContentDraft('campaign');
+    $this->stageValidConfigDraft('campaign');
+    $keys = $this->pendingKeys('campaign');
+    self::assertCount(3, $keys);
+
+    self::assertSame(1, $this->canvasPublisher()->publishSelected('campaign', [$keys[0]]));
+    self::assertCount(1, $published_ids);
+    self::assertStringStartsWith(CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX, $published_ids[0]);
+    self::assertSame('campaign draft', $this->liveName($first));
+
+    self::assertSame(2, $this->canvasPublisher()->publishSelected('campaign', [$keys[1], $keys[2]]));
+    self::assertSame('campaign', \end($published_ids));
+    self::assertSame([], $this->pendingKeys('campaign'));
+    self::assertNotNull(Workspace::load('campaign'));
   }
 
 }
