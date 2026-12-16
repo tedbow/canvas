@@ -173,7 +173,8 @@ final class ApiWorkspaceControllerTest extends CanvasKernelTestBase {
     $data = self::decodeResponse($this->request($this->jsonRequest('GET', self::listUrl(), with_csrf_token: FALSE)));
     \usort($data['data'], static fn (array $a, array $b): int => \strcmp($a['id'], $b['id']));
     self::assertSame([
-      ['delete' => TRUE, 'publish' => TRUE, 'publishSelection' => TRUE],
+      // Campaign has a child workspace, so it publishes only as a whole.
+      ['delete' => TRUE, 'publish' => TRUE, 'publishSelection' => FALSE],
       ['delete' => FALSE, 'publish' => TRUE, 'publishSelection' => TRUE],
     ], \array_column($data['data'], 'access'));
 
