@@ -18,6 +18,7 @@ use Drupal\workspaces\WorkspaceAccessException;
 use Drupal\workspaces\WorkspaceInterface;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use Drupal\workspaces\WorkspacePublishException;
+use Drupal\workspaces\WorkspaceRepositoryInterface;
 use Drupal\workspaces\WorkspaceTrackerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -61,6 +62,9 @@ final class CanvasWorkspacePublisher {
     #[Autowire(service: 'entity.memory_cache')]
     private readonly MemoryCacheInterface $entityMemoryCache,
     private readonly ModuleHandlerInterface $moduleHandler,
+    // NULL while a 1.x site has not yet run canvas_update_11201().
+    #[Autowire(service: 'workspaces.repository')]
+    private readonly ?WorkspaceRepositoryInterface $workspaceRepository,
   ) {}
 
   /**
@@ -113,6 +117,11 @@ final class CanvasWorkspacePublisher {
    * failure rolls everything back, the move included. A selection of
    * everything that is pending publishes the workspace itself.
    *
+   * Core commits open transactions when PHP shuts down, also after a fatal
+   * error or an exit, so a process that stops midway can leave the selection
+   * in the temporary workspace. The `temporary_workspaces` health check
+   * reports that.
+   *
    * Access is checked as in ::publish(), on the workspace the selection is
    * in. No user has access to the temporary workspace. Publish subscribers
    * that gate a publish see the temporary workspace, not the one the
@@ -144,6 +153,8 @@ final class CanvasWorkspacePublisher {
    *
    * @see ::publishSelectionAccess()
    * @see \Drupal\canvas\Workspace\CanvasTempWorkspaceProvider
+   * @see \Drupal\Core\Database\Database::commitAllOnShutdown()
+   * @see \Drupal\canvas\Health\HealthCheck::TemporaryWorkspaces
    * @see \Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::moveDrafts()
    * @see ::toSourceAutoSaveKey()
    */
@@ -181,6 +192,7 @@ final class CanvasWorkspacePublisher {
       // The rollback removed the temporary workspace and undid the move in
       // the database. Nothing in memory may still name it.
       $this->entityMemoryCache->deleteAll();
+      $this->workspaceRepository?->resetCache();
       // Core's tracker keeps what each workspace tracks for the rest of the
       // process; deleting resets that, and the workspace tracks nothing now.
       $this->workspaceTracker?->deleteTrackedEntities($temporary_id);
@@ -191,33 +203,39 @@ final class CanvasWorkspacePublisher {
   /**
    * Whether a selection of a workspace's pending changes may be published.
    *
-   * Allowed when the current user may publish the workspace and no module
-   * forbids it. A module forbids it for a workspace it gates as a whole, such
-   * as one under review.
+   * Allowed when the current user may publish the workspace, it has no parent
+   * or child workspace, and no module forbids it. Core moves changes only
+   * between top-level workspaces without children. A module forbids it for a
+   * workspace it gates as a whole, such as one under review.
    *
    * @param \Drupal\workspaces\WorkspaceInterface $workspace
    *   The workspace that holds the pending changes.
    *
    * @return \Drupal\Core\Access\AccessResultInterface
-   *   The access result. A forbidden result of a module carries its reason.
+   *   The access result. A forbidden result carries its reason.
    *
    * @see hook_canvas_workspace_publish_selection_access()
+   * @see \Drupal\workspaces\WorkspaceTrackerInterface::moveTrackedEntities()
    */
   public function publishSelectionAccess(WorkspaceInterface $workspace): AccessResultInterface {
     $access = $workspace->access('publish', $this->currentUser, TRUE);
     if (!$access->isAllowed()) {
       return $access;
     }
+    $tree_item = $this->workspaceRepository?->loadTree()[$workspace->id()] ?? ['depth' => 0, 'descendants' => []];
+    $access = $access->orIf(AccessResult::forbiddenIf(
+      $tree_item['depth'] !== 0 || $tree_item['descendants'] !== [],
+      \sprintf('The "%s" workspace has a parent or child workspace, so its changes can only be published as a whole.', (string) $workspace->label()),
+    )->addCacheTags($workspace->getEntityType()->getListCacheTags()));
     $module_accesses = $this->moduleHandler->invokeAll('canvas_workspace_publish_selection_access', [
       $workspace,
       $this->currentUser,
     ]);
     foreach ($module_accesses as $module_access) {
-      if ($module_access instanceof AccessResultInterface && $module_access->isForbidden()) {
-        return $module_access;
-      }
+      \assert($module_access instanceof AccessResultInterface);
+      $access = $access->orIf($module_access);
     }
-    return AccessResult::allowed()->addCacheableDependency($access)->setCacheMaxAge(0);
+    return $access;
   }
 
   /**

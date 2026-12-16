@@ -34,6 +34,8 @@ use Drupal\canvas\Plugin\Validation\Constraint\AutoSaveEntityConflictConstraint;
 use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\canvas\Workspace\CanvasWorkspacePublisher;
 use Drupal\canvas\Workspace\WorkspaceNormalizer;
+use Drupal\Core\Access\AccessResultReasonInterface;
+use Drupal\Core\Cache\CacheableDependencyInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
@@ -71,6 +73,7 @@ use Drupal\workspaces\WorkspaceAccessException;
 use Drupal\workspaces\WorkspaceManager;
 use Drupal\workspaces\WorkspaceManagerInterface;
 use Drupal\workspaces\WorkspacePublishException;
+use Drupal\workspaces\WorkspaceRepositoryInterface;
 use Drupal\workspaces\WorkspaceTrackerInterface;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -3882,6 +3885,8 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
       self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', (string) $invalid->id(), 'campaign'));
       self::assertTrue($key_value->has($invalid_key), 'The stored violations are still those of the workspace.');
       self::assertSame([], $this->temporaryWorkspaceIds());
+      $tree = $this->container->get(WorkspaceRepositoryInterface::class)->loadTree();
+      self::assertEqualsCanonicalizing([AutoSaveWorkspace::ID, 'campaign'], \array_keys($tree), 'The cached workspace tree does not name the temporary workspace.');
     };
 
     // A selection that holds the invalid draft is refused as a whole. The
@@ -4025,6 +4030,59 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertSame('campaign', \end($published_ids));
     self::assertSame([], $this->pendingKeys('campaign'));
     self::assertNotNull(Workspace::load('campaign'));
+  }
+
+  /**
+   * Who may publish a selection, and of which workspace.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelectionAccess()
+   */
+  public function testPublishSelectionAccess(): void {
+    $campaign = Workspace::create(['id' => 'campaign', 'label' => 'Campaign']);
+    $campaign->save();
+    $entity = $this->stageContentDraft('campaign');
+    $this->stageContentDraft('campaign');
+    [$key] = $this->pendingKeys('campaign');
+    $publisher = $this->canvasPublisher();
+    $access = $publisher->publishSelectionAccess($campaign);
+    self::assertTrue($access->isAllowed());
+    // A new child workspace changes the answer.
+    self::assertInstanceOf(CacheableDependencyInterface::class, $access);
+    self::assertContains('workspace_list', $access->getCacheTags());
+
+    // Core moves changes only between top-level workspaces without children.
+    $child = Workspace::create(['id' => 'campaign_child', 'label' => 'Child', 'parent' => 'campaign']);
+    $child->save();
+    self::assertTrue($publisher->publishSelectionAccess($child)->isForbidden());
+    $reason = 'The "Campaign" workspace has a parent or child workspace, so its changes can only be published as a whole.';
+    $access = $publisher->publishSelectionAccess($campaign);
+    self::assertTrue($access->isForbidden());
+    self::assertInstanceOf(AccessResultReasonInterface::class, $access);
+    self::assertSame($reason, $access->getReason());
+    try {
+      $publisher->publishSelected('campaign', [$key]);
+      self::fail('A selection of a workspace with a child was published.');
+    }
+    catch (WorkspacePublishException $e) {
+      self::assertSame($reason, $e->getMessage());
+    }
+    self::assertSame('live', $this->liveName($entity));
+    $child->delete();
+    self::assertTrue($publisher->publishSelectionAccess($campaign)->isAllowed());
+
+    // Without publish access to the workspace there is no selection either.
+    $viewer = $this->createUser(['view any workspace']);
+    self::assertInstanceOf(User::class, $viewer);
+    $this->setCurrentUser($viewer);
+    self::assertFalse($publisher->publishSelectionAccess($campaign)->isAllowed());
+    try {
+      $publisher->publishSelected('campaign', [$key]);
+      self::fail('A selection was published without publish access.');
+    }
+    catch (WorkspaceAccessException) {
+    }
+    self::assertSame('live', $this->liveName($entity));
+    self::assertCount(2, $this->pendingKeys('campaign'));
   }
 
 }

@@ -6896,7 +6896,7 @@ components:
               type: boolean
             publishSelection:
               type: boolean
-              description: Whether the current user may publish a selection of the pending changes, not only the whole workspace. False for a workspace that is reviewed as a whole, which with the canvas_workflows module is one whose review workflow does not allow it or that is not approved.
+              description: Whether the current user may publish a selection of the pending changes, not only the whole workspace. False for a workspace that is reviewed as a whole, which with the canvas_workflows module is one whose review workflow does not allow it or that is not approved, and for a workspace that has a parent or child workspace.
   # @see https://spec.openapis.org/oas/v3.1.0.html#response-object
   responses:
     ContentEntityResponse:
