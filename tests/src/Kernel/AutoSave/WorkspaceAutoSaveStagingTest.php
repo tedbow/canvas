@@ -29,6 +29,8 @@ use Drupal\canvas\EventSubscriber\AutoSave\AutoSaveWorkspacePublishSubscriber;
 use Drupal\canvas\Exception\Workspace\WorkspaceConflictException;
 use Drupal\canvas\Exception\Workspace\WorkspaceEntityLockedException;
 use Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException;
+use Drupal\canvas\Health\Doctor;
+use Drupal\canvas\Health\HealthCheck;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\canvas\Plugin\Validation\Constraint\AutoSaveEntityConflictConstraint;
 use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
@@ -4083,6 +4085,63 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     }
     self::assertSame('live', $this->liveName($entity));
     self::assertCount(2, $this->pendingKeys('campaign'));
+  }
+
+  /**
+   * A selection left in a temporary workspace is reported, and can go back.
+   *
+   * Core commits open transactions when PHP shuts down, so a publish that
+   * stops midway can leave this.
+   *
+   * @see \Drupal\Core\Database\Database::commitAllOnShutdown()
+   * @see \Drupal\canvas\Health\HealthCheck::TemporaryWorkspaces
+   */
+  public function testLeftoverTemporaryWorkspace(): void {
+    $variant = $this->createLiveTranslatablePageVariant();
+    $manager = $this->autoSaveManager();
+    $workspace_auto_save = $this->container->get(WorkspaceAutoSave::class);
+    $store = $this->container->get(AutoSaveFallbackStore::class);
+    $manager->saveEntity((clone $variant)->set('label', 'Hero draft'));
+    $manager->saveEntity($variant->getTranslation('fr')->setData('label', 'Héros'));
+    $entity = $this->stageContentDraft(AutoSaveWorkspace::ID);
+    // A form violation of a component instance in the draft.
+    $violations = $this->container->get('keyvalue')->get(AutoSaveManager::COMPONENT_INSTANCE_FORM_VIOLATIONS_STORE);
+    $component_uuid = '0d4c6d2e-9a43-4a41-9c5b-1d2f3a4b5c6d';
+    $violations->set(AutoSaveWorkspace::ID . ':' . $component_uuid, new ConstraintViolationList());
+    $pending = $this->pendingKeys(AutoSaveWorkspace::ID);
+    $marker_ids = $this->markerIds(AutoSaveWorkspace::ID);
+
+    $temporary_id = CanvasTempWorkspaceProvider::WORKSPACE_ID_PREFIX . '0123456789abcdef';
+    $temporary = Workspace::create([
+      'id' => $temporary_id,
+      'label' => 'Selection of Main',
+      'provider' => CanvasTempWorkspaceProvider::ID,
+    ]);
+    $temporary->save();
+    $workspace_auto_save->moveDrafts(AutoSaveWorkspace::ID, $temporary_id, $pending);
+    self::assertSame([], $this->pendingKeys(AutoSaveWorkspace::ID));
+    self::assertSame([], $this->markerIds(AutoSaveWorkspace::ID));
+    self::assertSame([], $store->getAllDrafts(AutoSaveWorkspace::ID));
+    self::assertFalse($violations->has(AutoSaveWorkspace::ID . ':' . $component_uuid));
+    self::assertTrue($violations->has("$temporary_id:$component_uuid"));
+
+    $doctor = $this->container->get(Doctor::class);
+    $result = $doctor->runSystemCheck(HealthCheck::TemporaryWorkspaces);
+    self::assertSame('problem', $result['status']);
+    self::assertSame(['workspaces' => [$temporary_id]], $result['details']);
+
+    // The fix the check prescribes.
+    $workspace_auto_save->moveDrafts($temporary_id, AutoSaveWorkspace::ID, $this->pendingKeys($temporary_id));
+    $temporary->delete();
+    self::assertSame($pending, $this->pendingKeys(AutoSaveWorkspace::ID));
+    self::assertSame($marker_ids, $this->markerIds(AutoSaveWorkspace::ID));
+    self::assertCount(2, $store->getAllDrafts(AutoSaveWorkspace::ID));
+    self::assertSame(1, $this->trackedRevisionCount('entity_test_mulrevpub', (string) $entity->id()));
+    self::assertTrue($violations->has(AutoSaveWorkspace::ID . ':' . $component_uuid));
+    self::assertSame('healthy', $doctor->runSystemCheck(HealthCheck::TemporaryWorkspaces)['status']);
+    $this->canvasPublisher()->publish(AutoSaveWorkspace::ID);
+    self::assertSame('campaign draft', $this->liveName($entity));
+    self::assertSame('Hero draft', PageVariant::load('hero')?->label());
   }
 
 }

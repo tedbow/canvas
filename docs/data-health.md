@@ -70,6 +70,7 @@ Checks — a **system** check answers one environment/state question; a **data**
 | `update_path_executed` | system | Installed schema version; applied vs. pending post-updates. | Pending post-update → results untrustworthy until `drush updatedb`. |
 | `update_path_escaped_config` | system | Config entities with a *detectable* pending `CanvasConfigUpdater::needs*()` migration — typically config that escaped the update path, e.g. imported from an old export after the post-updates already ran. Partial signal: update paths implemented without a `needs*()` detector are invisible here; `update_path_executed` is authoritative for those. | Entity still needs migration → re-save it (`preSave()` applies the pending migration). |
 | `auto_save_draft_markers` | system | Every Canvas config draft in a workspace has a tracked marker, and every marker has a draft. Core's Workspaces screens list a config draft through its marker. An **⚠️ advisory risk**, not a failure. | Never fails. Flags a draft without a marker (it predates its marker, or the marker was lost), or a marker without a draft (a publish stopped midway). |
+| `temporary_workspaces` | system | Temporary workspaces that a publish of selected changes left behind. Such a publish runs in one database transaction, but core commits an open transaction when PHP shuts down, also after a fatal error. | A publish stopped midway → its changes are in a workspace nobody can open. Move them back with `WorkspaceAutoSave::moveDrafts()` (see below), then delete the temporary workspace. |
 | `component_source_supports_schema_evolution` | system | Component sources lacking a `ComponentInstanceUpdaterInterface` (auto-migrates existing instances to a new component version). A **risk (⚠️), not a failure**. | Never fails. Flags a schema change as breaking for that source. `block` is expected; `fallback` is excluded. See [change record](https://www.drupal.org/node/3521221). |
 | `config` | data | Every Canvas config entity; translations validated transitively (`CanvasConfigEntityTranslationsAreValidConstraint` merges each override onto the base config). | Entity or translation violates a constraint. |
 | `content` | data | The default revision of every content entity holding a `component_tree` field, and each translation. | A live entity violates a constraint. |
@@ -90,6 +91,21 @@ One of `--checks` or `--all-checks` is required. Exit codes, for gating a monito
 | `0` | Healthy. Advisory **risks do not change this** — a run with only risks still exits `0`. |
 | `1` | At least one check found a **problem**. |
 | `2` | Invalid usage (unknown check, `--checks` omitted non-interactively). |
+
+### Recovering a temporary workspace
+
+The `temporary_workspaces` check lists the IDs, and each label names the workspace the changes came from. Back up the database, then move the changes back and delete the temporary workspace. In this example `canvas_default` is the Main workspace:
+
+```php
+// drush php:script recover.php
+$from = 'canvas_tmp_0123456789abcdef';
+$to = 'canvas_default';
+$drafts = \Drupal::service(\Drupal\canvas\AutoSave\Workspace\WorkspaceAutoSave::class);
+$drafts->moveDrafts($from, $to, array_keys($drafts->getAllList($from)));
+\Drupal\workspaces\Entity\Workspace::load($from)->delete();
+```
+
+Check that the pending list of the temporary workspace is empty before the delete: deleting a workspace discards what is still in it.
 
 JSON output: every requested check — system and data alike — is a uniform entry under `HealthCheck`, keyed by check name. Shape:
 

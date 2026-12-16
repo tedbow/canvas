@@ -8,6 +8,7 @@ use Drupal\canvas\AutoSave\Workspace\AutoSaveDraftMarkerManager;
 use Drupal\canvas\CanvasConfigUpdater;
 use Drupal\canvas\ComponentSource\ComponentSourceManager;
 use Drupal\canvas\Plugin\Canvas\ComponentSource\Fallback;
+use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\content_translation\Plugin\Validation\Constraint\ContentTranslationSynchronizedFieldsConstraint;
 use Drupal\Core\Cache\CacheTagsChecksumInterface;
 use Drupal\Core\Config\Entity\ConfigEntityInterface;
@@ -93,6 +94,7 @@ final class Doctor {
       HealthCheck::UpdatesExecuted => $this->runUpdatesExecutedCheck(),
       HealthCheck::UpdatesEscapedConfig => $this->runUpdatesEscapedConfigCheck(),
       HealthCheck::AutoSaveDraftMarkers => $this->runAutoSaveDraftMarkersCheck(),
+      HealthCheck::TemporaryWorkspaces => $this->runTemporaryWorkspacesCheck(),
       HealthCheck::ComponentSourceSchemaEvolution => $this->runComponentSourceSchemaEvolutionCheck(),
       HealthCheck::Config,
       HealthCheck::Content,
@@ -242,6 +244,33 @@ final class Doctor {
   }
 
   /**
+   * Reports the temporary workspaces that a stopped selective publish left.
+   *
+   * A running publish creates and deletes its temporary workspace in one
+   * database transaction, so every one found here was left behind.
+   *
+   * @return SystemCheckResult
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishSelected()
+   */
+  private function runTemporaryWorkspacesCheck(): array {
+    // Before canvas_update_11201() the Workspaces module is not installed.
+    $workspaces = $this->entityTypeManager->hasDefinition('workspace')
+      ? $this->entityTypeManager->getStorage('workspace')->loadByProperties(['provider' => CanvasTempWorkspaceProvider::ID])
+      : [];
+    $problems = [];
+    foreach ($workspaces as $workspace) {
+      $problems[] = [
+        'label' => (string) $workspace->id(),
+        'description' => \sprintf('"%s" was left by a publish that stopped midway', (string) $workspace->label()),
+      ];
+    }
+    return self::systemCheckResult(HealthCheck::TemporaryWorkspaces, \count($workspaces), $problems, [
+      'workspaces' => \array_map(\strval(...), \array_keys($workspaces)),
+    ]);
+  }
+
+  /**
    * Reports component sources that cannot auto-migrate their instances.
    *
    * Checks every component source plugin (except the fallback) for a
@@ -315,6 +344,7 @@ final class Doctor {
         HealthCheck::UpdatesExecuted,
         HealthCheck::UpdatesEscapedConfig,
         HealthCheck::AutoSaveDraftMarkers,
+        HealthCheck::TemporaryWorkspaces,
         HealthCheck::ComponentSourceSchemaEvolution => throw new \LogicException(\sprintf('No data-check handler for %s.', $check->value)),
       };
     }

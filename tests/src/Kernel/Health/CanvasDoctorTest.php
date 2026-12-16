@@ -87,15 +87,20 @@ final class CanvasDoctorTest extends CanvasKernelTestBase {
     $code_tagged_releases = $this->validator->runSystemCheck(HealthCheck::CodeTaggedReleases);
     $schema_evolution = $this->validator->runSystemCheck(HealthCheck::ComponentSourceSchemaEvolution);
     $draft_markers = $this->validator->runSystemCheck(HealthCheck::AutoSaveDraftMarkers);
+    $temporary_workspaces = $this->validator->runSystemCheck(HealthCheck::TemporaryWorkspaces);
 
     // Every system check returns the same envelope shape.
-    foreach ([$updates_escaped_config, $updates_executed, $code_tagged_releases, $schema_evolution, $draft_markers] as $result) {
+    foreach ([$updates_escaped_config, $updates_executed, $code_tagged_releases, $schema_evolution, $draft_markers, $temporary_workspaces] as $result) {
       self::assertSame($envelope_keys, \array_keys($result));
     }
 
     // AutoSaveDraftMarkers: a site with no config drafts has nothing to compare.
     self::assertSame('healthy', $draft_markers['status']);
     self::assertSame(['missing', 'orphaned'], \array_keys($draft_markers['details']));
+
+    // TemporaryWorkspaces: a site without one has nothing to report.
+    self::assertSame('healthy', $temporary_workspaces['status']);
+    self::assertSame(['workspaces' => []], $temporary_workspaces['details']);
 
     // UpdatesEscapedConfig: a clean site has no config entities pending an update path.
     self::assertSame('healthy', $updates_escaped_config['status']);
