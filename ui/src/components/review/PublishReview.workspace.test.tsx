@@ -223,6 +223,82 @@ describe('PublishReview workspace states', () => {
     expect(props.onPublishClick).toHaveBeenLastCalledWith();
   });
 
+  it('publishes only the changes that a moderation state does not block', async () => {
+    const user = userEvent.setup();
+    const blockedChange: UnpublishedChange = {
+      ...baseChange,
+      pointer: 'node:2:en',
+      label: 'Page 2',
+      entity_type: 'node',
+      entity_id: 2,
+      moderation_state: { id: 'draft', label: 'Draft' },
+      publish_blocked: true,
+    };
+    const readyChange: UnpublishedChange = {
+      ...baseChange,
+      moderation_state: { id: 'published', label: 'Published' },
+      publish_blocked: false,
+    };
+    const { props } = renderReview(
+      {
+        ...baseWorkspace,
+        access: { ...baseWorkspace.access, publishSelection: true },
+      },
+      { changes: [readyChange, blockedChange] },
+    );
+    await openReview(user);
+
+    // Both rows show their moderation state, and only the ready one can be
+    // selected.
+    expect(
+      screen
+        .getAllByTestId('change-moderation-state')
+        .map((badge) => badge.textContent),
+    ).toEqual(['Published', 'Draft']);
+    expect(screen.getByLabelText('Select change Page 1')).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Select change Page 2'),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('canvas-publish-review-select-all'));
+    expect(
+      screen.getByRole('button', { name: 'Publish 1 selected' }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'More publish options' }),
+    );
+    expect(
+      screen.queryByRole('menuitem', { name: 'Publish all changes' }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Publish ready now' }),
+    );
+    expect(props.onPublishClick).toHaveBeenLastCalledWith([
+      expect.objectContaining({ pointer: 'canvas_page:1:en' }),
+    ]);
+  });
+
+  it('publishes the whole workspace when a selection is not allowed, also with a blocked change', async () => {
+    const user = userEvent.setup();
+    const { props } = renderReview(baseWorkspace, {
+      changes: [
+        {
+          ...baseChange,
+          moderation_state: { id: 'draft', label: 'Draft' },
+          publish_blocked: true,
+        },
+      ],
+    });
+    await openReview(user);
+
+    expect(screen.getByTestId('change-moderation-state')).toHaveTextContent(
+      'Draft',
+    );
+    await user.click(screen.getByRole('button', { name: 'Publish now' }));
+    expect(props.onPublishClick).toHaveBeenCalledWith();
+  });
+
   it('publishes the whole workspace from the publish button', async () => {
     const user = userEvent.setup();
     const { props } = renderReview(baseWorkspace);

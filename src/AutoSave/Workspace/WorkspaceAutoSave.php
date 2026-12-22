@@ -1309,6 +1309,15 @@ final class WorkspaceAutoSave {
           continue;
         }
         $canonical = $this->loadUnchangedBase($entity_type_id, $entity_id);
+        // A moderated entity that was created in the workspace in a state
+        // such as "Draft" has one revision, which is also what Live has. It
+        // never differs from canonical, and it still blocks the publish of
+        // the workspace, so it is listed.
+        // @see \Drupal\canvas\Workspace\ModerationReadiness
+        $is_only_revision = $canonical instanceof ContentEntityInterface
+          && (int) $canonical->getRevisionId() === $revision_id
+          && $entity->hasField('moderation_state')
+          && $entity->get('moderation_state')->value !== NULL;
         // One entry per translation that differs from canonical.
         // @see \Drupal\canvas\AutoSave\AutoSaveManager::getAutoSaveKey()
         foreach (\array_keys($entity->getTranslationLanguages()) as $langcode) {
@@ -1323,7 +1332,7 @@ final class WorkspaceAutoSave {
             // Hash Live as Live sees it; this runs inside the workspace.
             // @see ::hashBase()
             $canonical_hash = $this->hashBase($canonical->getTranslation($langcode));
-            if (\hash_equals($canonical_hash, $data_hash) && !$this->hasStoredFormViolations($key)) {
+            if (!$is_only_revision && \hash_equals($canonical_hash, $data_hash) && !$this->hasStoredFormViolations($key)) {
               continue;
             }
           }

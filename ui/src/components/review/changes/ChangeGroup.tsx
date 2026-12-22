@@ -43,9 +43,10 @@ const ChangeGroup = ({
   const conflictUxEnabled = isConflictUxEnabled();
   const selectableChanges = useMemo(
     () =>
-      conflictUxEnabled
-        ? changes.filter((change) => !change.hasConflict)
-        : changes,
+      changes.filter(
+        (change) =>
+          !change.publish_blocked && !(conflictUxEnabled && change.hasConflict),
+      ),
     [changes, conflictUxEnabled],
   );
 

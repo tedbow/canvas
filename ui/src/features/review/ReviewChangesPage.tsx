@@ -106,9 +106,13 @@ const EnabledReviewChangesPage = () => {
     () => reviewQueue.map(({ pointer }) => pointer),
     [reviewQueue],
   );
+  // A change whose moderation state blocks publishing is never selected.
   const defaultSelectedPointers = useMemo(
     () =>
-      routeState.selectedPointers ?? reviewQueue.map(({ pointer }) => pointer),
+      routeState.selectedPointers ??
+      reviewQueue
+        .filter(({ change }) => !change.publish_blocked)
+        .map(({ pointer }) => pointer),
     [reviewQueue, routeState.selectedPointers],
   );
 
@@ -132,7 +136,7 @@ const EnabledReviewChangesPage = () => {
     () =>
       selectedPointers.flatMap((pointer) => {
         const change = pendingChangesSnapshot?.[pointer];
-        return change && !change.hasConflict
+        return change && !change.hasConflict && !change.publish_blocked
           ? [getPendingChangeFromEntry(pointer, change)]
           : [];
       }),
@@ -351,6 +355,11 @@ const EnabledReviewChangesPage = () => {
       reviewTotal={reviewQueue.length}
       selectedVersion={selectedVersion}
       isSelectedForPublishing={isSelectedForPublishing}
+      publishBlockedState={
+        activeChange.publish_blocked
+          ? (activeChange.moderation_state?.label ?? '')
+          : undefined
+      }
       isApplyingSelection={isApplyingSelection}
       canPublish={selectedChanges.length > 0}
       onSelectedForPublishingChange={handleSelectedForPublishingChange}

@@ -5417,6 +5417,27 @@ components:
           description: Label of the entity
           examples:
             - Home page
+        publish_blocked:
+          type: boolean
+          title: Whether the moderation state blocks publishing
+          description: Only for an entity that the content_moderation module moderates. True when a translation of the entity is in a moderation state that does not create a default revision, such as "Draft". The change then cannot be in a `selection`, and the workspace cannot be published as a whole.
+        moderation_state:
+          type: object
+          title: Moderation state
+          description: Only for an entity that the content_moderation module moderates. The moderation state of the entity in the langcode of the entry.
+          additionalProperties: false
+          required:
+            - id
+            - label
+          properties:
+            id:
+              type: string
+              examples:
+                - draft
+            label:
+              type: string
+              examples:
+                - Draft
     AutoSaveCollection:
       type: object
       # @todo Add key validation for the format in {entity_type}:{entity_id}:{langcode} https://drupal.org/i/3506543.

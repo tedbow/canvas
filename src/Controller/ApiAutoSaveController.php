@@ -15,6 +15,7 @@ use Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException;
 use Drupal\canvas\Plugin\Field\FieldType\ComponentTreeItem;
 use Drupal\canvas\Validation\ConstraintPropertyPathTranslatorTrait;
 use Drupal\canvas\Workspace\CanvasWorkspacePublisher;
+use Drupal\canvas\Workspace\ModerationReadiness;
 use Drupal\Core\Cache\CacheableJsonResponse;
 use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Config\ConfigFactoryInterface;
@@ -65,6 +66,7 @@ final class ApiAutoSaveController extends ApiControllerBase {
     private readonly WorkspaceAutoSave $workspaceAutoSave,
     private readonly CanvasWorkspacePublisher $canvasWorkspacePublisher,
     private readonly ModuleHandlerInterface $moduleHandler,
+    private readonly ModerationReadiness $moderationReadiness,
   ) {}
 
   /**
@@ -109,6 +111,13 @@ final class ApiAutoSaveController extends ApiControllerBase {
 
   /**
    * Gets the auto-saved changes.
+   *
+   * A change to an entity that the content_moderation module moderates also
+   * has `moderation_state`, its state in the langcode of the change, and
+   * `publish_blocked`, whether a state of the entity keeps the change from
+   * being published.
+   *
+   * @see \Drupal\canvas\Workspace\ModerationReadiness
    */
   public function get(): CacheableJsonResponse {
     $cache = new CacheableMetadata();
@@ -181,6 +190,28 @@ final class ApiAutoSaveController extends ApiControllerBase {
         ],
       ] + $item;
     }, $filtered);
+
+    // A moderated entity reports its moderation state, and whether that state
+    // keeps it from being published.
+    // @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishReady()
+    $moderation = $this->moderationReadiness->getStates($this->workspaceAutoSave->getStagingWorkspaceId());
+    if ($moderation !== []) {
+      $cache->addCacheTags(['config:workflow_list']);
+    }
+    foreach ($body['data'] as $key => $item) {
+      if (!\is_string($item['entity_type']) || !\is_scalar($item['entity_id'])) {
+        continue;
+      }
+      $entity_moderation = $moderation[$item['entity_type']][(string) $item['entity_id']] ?? NULL;
+      if ($entity_moderation === NULL) {
+        continue;
+      }
+      $body['data'][$key]['publish_blocked'] = $entity_moderation['blocked'];
+      $langcode = $item['langcode'];
+      if (\is_string($langcode) && isset($entity_moderation['states'][$langcode])) {
+        $body['data'][$key]['moderation_state'] = $entity_moderation['states'][$langcode];
+      }
+    }
 
     return (new CacheableJsonResponse(data: $body, status: $status))->addCacheableDependency($cache->addCacheTags([AutoSaveManager::CACHE_TAG]));
   }

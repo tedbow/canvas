@@ -32,6 +32,11 @@ export interface PendingChange {
   updated: number;
   hasConflict?: boolean;
   conflict_id?: string;
+  // Only for an entity that the content_moderation module moderates: its
+  // moderation state, and whether that state keeps the change from being
+  // published, as "Draft" does.
+  moderation_state?: { id: string; label: string };
+  publish_blocked?: boolean;
 }
 
 export type PendingChanges = {

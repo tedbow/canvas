@@ -63,6 +63,8 @@ const ChangeRow = ({
     !!onViewClick &&
     !hasConflict &&
     (isViewChangeAvailable ? isViewChangeAvailable(change) : true);
+  // The moderation state of the change keeps it from being published.
+  const isPublishBlocked = !!change.publish_blocked;
   const color = hasConflict ? 'red' : undefined;
   const weight = 'regular';
 
@@ -93,7 +95,12 @@ const ChangeRow = ({
 
   const handleChangeSelection = useCallback(
     (checked: boolean) => {
-      if (hasConflict || !selectedChanges || !setSelectedChanges) {
+      if (
+        hasConflict ||
+        isPublishBlocked ||
+        !selectedChanges ||
+        !setSelectedChanges
+      ) {
         return;
       }
       if (checked) {
@@ -104,7 +111,13 @@ const ChangeRow = ({
         );
       }
     },
-    [change, hasConflict, selectedChanges, setSelectedChanges],
+    [
+      change,
+      hasConflict,
+      isPublishBlocked,
+      selectedChanges,
+      setSelectedChanges,
+    ],
   );
 
   return (
@@ -112,15 +125,24 @@ const ChangeRow = ({
       <Flex as="div" direction="row" align="start" justify="between" gap="4">
         <Text as="label" color={color} weight={weight} size="1">
           <Flex as="div" direction="row" align="start" gap="2" pt="1">
-            {selectedChanges && setSelectedChanges && (
-              <Checkbox
-                size="1"
-                disabled={isBusy || hasConflict}
-                aria-label={`Select change ${changeLabel}`}
-                onCheckedChange={handleChangeSelection}
-                checked={isSelected}
-              />
-            )}
+            {selectedChanges &&
+              setSelectedChanges &&
+              (isPublishBlocked ? (
+                // Keeps the row aligned with the rows that have a checkbox.
+                <Box
+                  width="var(--space-4)"
+                  flexShrink="0"
+                  data-testid="change-no-selection"
+                />
+              ) : (
+                <Checkbox
+                  size="1"
+                  disabled={isBusy || hasConflict}
+                  aria-label={`Select change ${changeLabel}`}
+                  onCheckedChange={handleChangeSelection}
+                  checked={isSelected}
+                />
+              ))}
             <Flex height="16px" align="center">
               {hasConflict ? (
                 <Tooltip content="This change has a conflict">
@@ -172,6 +194,26 @@ const ChangeRow = ({
                   ) : (
                     'Unpublished'
                   )}
+                </Badge>
+              </Tooltip>
+            </Box>
+          )}
+          {change.moderation_state && (
+            <Box pt="1">
+              <Tooltip
+                content={
+                  isPublishBlocked
+                    ? 'This moderation state cannot be published'
+                    : undefined
+                }
+              >
+                <Badge
+                  size="1"
+                  variant="soft"
+                  color={isPublishBlocked ? 'amber' : 'gray'}
+                  data-testid="change-moderation-state"
+                >
+                  {change.moderation_state.label}
                 </Badge>
               </Tooltip>
             </Box>

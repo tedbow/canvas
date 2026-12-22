@@ -149,12 +149,19 @@ const PublishReview: React.FC<PublishReviewProps> = ({
     [],
   );
 
+  // A change whose moderation state blocks publishing cannot be selected.
   const selectableChanges = useMemo(
     () =>
-      conflictUxEnabled
-        ? changes.filter((change) => !change.hasConflict)
-        : changes,
+      changes.filter(
+        (change) =>
+          !change.publish_blocked && !(conflictUxEnabled && change.hasConflict),
+      ),
     [changes, conflictUxEnabled],
+  );
+
+  const hasBlockedChanges = useMemo(
+    () => changes.some((change) => change.publish_blocked),
+    [changes],
   );
 
   // The selection, as the rows of the current list: a selected change can be
@@ -297,6 +304,18 @@ const PublishReview: React.FC<PublishReviewProps> = ({
     }
     setPendingPublishPointers(changes.map((change) => change.pointer));
     onPublishClick();
+  };
+
+  // Publish every change that can be published; the changes whose moderation
+  // state blocks publishing stay pending in the workspace.
+  const handlePublishReadyClick = () => {
+    if (!selectableChanges.length) {
+      return;
+    }
+    setPendingPublishPointers(
+      selectableChanges.map((change) => change.pointer),
+    );
+    onPublishClick(selectableChanges);
   };
 
   // Publish the selected changes; the others stay pending in the workspace.
@@ -481,8 +500,9 @@ const PublishReview: React.FC<PublishReviewProps> = ({
 
     // The changes are selectable: the primary action publishes the selection,
     // and the menu publishes the workspace, plus schedule/review options when
-    // the workflows module is enabled. Non-publishing users see only review
-    // actions.
+    // the workflows module is enabled. While a moderation state blocks a
+    // change, the menu publishes the changes that are ready instead of the
+    // workspace. Non-publishing users see only review actions.
     if (selectionEnabled) {
       return (
         <PermissionCheck
@@ -520,12 +540,21 @@ const PublishReview: React.FC<PublishReviewProps> = ({
               </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content>
-              <DropdownMenu.Item
-                disabled={hasUnresolvedConflicts}
-                onSelect={handlePublishAllClick}
-              >
-                Publish all changes
-              </DropdownMenu.Item>
+              {hasBlockedChanges ? (
+                <DropdownMenu.Item
+                  disabled={!selectableChanges.length}
+                  onSelect={handlePublishReadyClick}
+                >
+                  Publish ready now
+                </DropdownMenu.Item>
+              ) : (
+                <DropdownMenu.Item
+                  disabled={hasUnresolvedConflicts}
+                  onSelect={handlePublishAllClick}
+                >
+                  Publish all changes
+                </DropdownMenu.Item>
+              )}
               {workspace && workflowsEnabled && (
                 <>
                   <DropdownMenu.Item

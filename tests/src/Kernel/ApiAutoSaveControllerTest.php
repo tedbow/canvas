@@ -2185,7 +2185,11 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $node->set('moderation_state', 'draft');
     $autoSave->saveEntity($node);
 
-    self::assertArrayHasKey($autoSave->getAutoSaveKey($node), $this->getAutoSaveStatesFromServer());
+    $pending = $this->getAutoSaveStatesFromServer();
+    self::assertArrayHasKey($autoSave->getAutoSaveKey($node), $pending);
+    // The pending change reports the state that keeps it from being published.
+    self::assertTrue($pending[$autoSave->getAutoSaveKey($node)]['publish_blocked']);
+    self::assertSame(['id' => 'draft', 'label' => 'Draft'], $pending[$autoSave->getAutoSaveKey($node)]['moderation_state']);
 
     // The moderation gate's reason surfaces from the publish exception as a
     // client-resolvable conflict. The refusal comes from outside Canvas, so
@@ -2215,6 +2219,9 @@ final class ApiAutoSaveControllerTest extends KernelTestBase {
     $node->set('title', 'Moderated node updated');
     $node->set('moderation_state', 'published');
     $autoSave->saveEntity($node);
+    $pending = $this->getAutoSaveStatesFromServer();
+    self::assertFalse($pending[$autoSave->getAutoSaveKey($node)]['publish_blocked']);
+    self::assertSame(['id' => 'published', 'label' => 'Published'], $pending[$autoSave->getAutoSaveKey($node)]['moderation_state']);
     $response = $this->makePublishAllRequest();
     self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
     self::assertEquals(['message' => 'Successfully published 1 item.'], json_decode((string) $response->getContent(), TRUE));

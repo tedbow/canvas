@@ -35,6 +35,7 @@ use Drupal\canvas\Plugin\Canvas\ComponentSource\Marker;
 use Drupal\canvas\Plugin\Validation\Constraint\AutoSaveEntityConflictConstraint;
 use Drupal\canvas\Workspace\CanvasTempWorkspaceProvider;
 use Drupal\canvas\Workspace\CanvasWorkspacePublisher;
+use Drupal\canvas\Workspace\ModerationReadiness;
 use Drupal\canvas\Workspace\WorkspaceNormalizer;
 use Drupal\Core\Access\AccessResultReasonInterface;
 use Drupal\Core\Cache\CacheableDependencyInterface;
@@ -4122,8 +4123,9 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
   }
 
   /**
-   * An unselected draft moderation state does not block a selection.
+   * A draft moderation state blocks only the publish of its own change.
    *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishReady()
    * @see ::testStoppedPublishStagesNothing()
    */
   public function testPublishSelectedWithContentModeration(): void {
@@ -4155,6 +4157,53 @@ final class WorkspaceAutoSaveStagingTest extends CanvasKernelTestBase {
     self::assertSame('published draft', $this->liveName($entities['published']));
     self::assertSame('live', $this->liveName($entities['draft']));
     self::assertSame([$keys['draft']], $this->pendingKeys(AutoSaveWorkspace::ID));
+
+    // The draft is reported as the change that blocks a publish.
+    $readiness = $this->container->get(ModerationReadiness::class);
+    $draft_id = (string) $entities['draft']->id();
+    self::assertSame(
+      ['entity_test_mulrevpub' => [$draft_id => ['blocked' => TRUE, 'states' => ['en' => ['id' => 'draft', 'label' => 'Draft']]]]],
+      $readiness->getStates(AutoSaveWorkspace::ID),
+    );
+
+    // Nothing is ready.
+    try {
+      $this->canvasPublisher()->publishReady(AutoSaveWorkspace::ID);
+      self::fail('A workspace with only a draft moderation state was published.');
+    }
+    catch (WorkspacePublishException $e) {
+      self::assertStringContainsString('every pending change is in an unpublished moderation state', $e->getMessage());
+    }
+
+    // The change that is ready publishes, and the draft stays pending.
+    $ready = clone $entities['published'];
+    $ready->set('name', 'ready');
+    $ready->set('moderation_state', 'published');
+    $this->autoSaveManager()->saveEntity($ready);
+    self::assertSame(1, $this->canvasPublisher()->publishReady(AutoSaveWorkspace::ID));
+    self::assertSame('ready', $this->liveName($entities['published']));
+    self::assertSame('live', $this->liveName($entities['draft']));
+    self::assertSame([$keys['draft']], $this->pendingKeys(AutoSaveWorkspace::ID));
+
+    // Every change is ready: the workspace publishes as a whole.
+    $approved = clone $entities['draft'];
+    $approved->set('name', 'approved');
+    $approved->set('moderation_state', 'published');
+    $this->autoSaveManager()->saveEntity($approved);
+    self::assertSame([], $readiness->getBlockedEntityIds(AutoSaveWorkspace::ID));
+    self::assertSame(1, $this->canvasPublisher()->publishReady(AutoSaveWorkspace::ID));
+    self::assertSame('approved', $this->liveName($entities['draft']));
+    self::assertSame([], $this->pendingKeys(AutoSaveWorkspace::ID));
+
+    // An entity created in the workspace as a draft has one revision, which
+    // Live has too. It blocks the publish, so it is a pending change.
+    $created = $this->container->get(WorkspaceManagerInterface::class)->executeInWorkspace(AutoSaveWorkspace::ID, static function (): EntityTestMulRevPub {
+      $created = EntityTestMulRevPub::create(['name' => 'created as draft', 'moderation_state' => 'draft']);
+      $created->save();
+      return $created;
+    });
+    self::assertSame([AutoSaveWorkspace::ID . ":entity_test_mulrevpub:{$created->id()}:en"], $this->pendingKeys(AutoSaveWorkspace::ID));
+    self::assertSame(['entity_test_mulrevpub' => [(string) $created->id() => (string) $created->id()]], $readiness->getBlockedEntityIds(AutoSaveWorkspace::ID));
   }
 
   /**

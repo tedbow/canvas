@@ -20,6 +20,9 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
  * Publishes workspaces whose scheduled publish time has passed.
  *
  * Cron runs the same validated, review-gated pipeline as the publish button.
+ * It publishes the pending changes that are ready: a change in a moderation
+ * state such as "Draft" stays pending, where the workspace allows the publish
+ * of a selection.
  * A failure cancels the schedule and records the error on the workspace
  * rather than retrying.
  *
@@ -73,8 +76,9 @@ final class WorkspaceScheduledPublish {
       }
       $this->accountSwitcher->switchTo($account);
       try {
-        $this->publisher->publish((string) $workspace->id());
+        $this->publisher->publishReady((string) $workspace->id());
         $published++;
+        $this->clearScheduleAfterPartialPublish((string) $workspace->id());
         $this->logger->info('Published the scheduled workspace %workspace.', ['%workspace' => (string) $workspace->label()]);
       }
       catch (WorkspacePublishValidationException $e) {
@@ -89,6 +93,29 @@ final class WorkspaceScheduledPublish {
       }
     }
     return $published;
+  }
+
+  /**
+   * Clears a schedule that a publish of the ready changes left in place.
+   *
+   * A publish that leaves changes behind is the publish of a selection, which
+   * keeps the schedule. The schedule has run, so the next cron run must not
+   * find the workspace due again.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishReady()
+   */
+  private function clearScheduleAfterPartialPublish(string $workspace_id): void {
+    $storage = $this->entityTypeManager->getStorage('workspace');
+    $storage->resetCache([$workspace_id]);
+    $workspace = $storage->load($workspace_id);
+    if (!$workspace instanceof WorkspaceInterface || $workspace->get('canvas_scheduled_publish_at')->isEmpty()) {
+      return;
+    }
+    $workspace->set('canvas_scheduled_publish_at', NULL);
+    $workspace->set('canvas_scheduled_publish_by', NULL);
+    // The error of an earlier failed schedule no longer applies.
+    $workspace->set('canvas_scheduled_publish_error', NULL);
+    $workspace->save();
   }
 
   /**

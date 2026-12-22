@@ -38,6 +38,9 @@ export interface ReviewChangesViewProps {
   reviewTotal: number;
   selectedVersion: PageVersionSelection;
   isSelectedForPublishing: boolean;
+  // The label of the moderation state that keeps the change from being
+  // published. The change then cannot be selected for publishing.
+  publishBlockedState?: string;
   isApplyingSelection: boolean;
   canPublish: boolean;
   canPrevious: boolean;
@@ -57,6 +60,7 @@ export const ReviewChangesView = ({
   reviewTotal,
   selectedVersion,
   isSelectedForPublishing,
+  publishBlockedState,
   isApplyingSelection,
   canPublish,
   canPrevious,
@@ -78,6 +82,7 @@ export const ReviewChangesView = ({
       reviewTotal={reviewTotal}
       selectedVersion={selectedVersion}
       isSelectedForPublishing={isSelectedForPublishing}
+      publishBlockedState={publishBlockedState}
       isApplyingSelection={isApplyingSelection}
       canPublish={canPublish}
       onSelectedForPublishingChange={onSelectedForPublishingChange}
@@ -170,6 +175,7 @@ const ReviewFooter = ({
   reviewTotal,
   selectedVersion,
   isSelectedForPublishing,
+  publishBlockedState,
   isApplyingSelection,
   canPublish,
   canPrevious,
@@ -182,6 +188,7 @@ const ReviewFooter = ({
   reviewTotal: number;
   selectedVersion: PageVersionSelection;
   isSelectedForPublishing: boolean;
+  publishBlockedState?: string;
   isApplyingSelection: boolean;
   canPublish: boolean;
   canPrevious: boolean;
@@ -206,16 +213,25 @@ const ReviewFooter = ({
         <Text size="2" color="gray">
           Review {reviewIndex + 1} of {reviewTotal}
         </Text>
-        <Text as="label" size="2">
-          <Flex align="center" gap="2">
-            <Switch
-              size="1"
-              checked={isSelectedForPublishing}
-              onCheckedChange={onSelectedForPublishingChange}
-            />
-            {selectionAllowed ? 'Selected for publishing' : 'Keep new version'}
-          </Flex>
-        </Text>
+        {selectionAllowed && publishBlockedState !== undefined ? (
+          <Text size="2" color="gray" data-testid="review-publish-blocked">
+            Cannot be published
+            {publishBlockedState ? `: ${publishBlockedState}` : ''}
+          </Text>
+        ) : (
+          <Text as="label" size="2">
+            <Flex align="center" gap="2">
+              <Switch
+                size="1"
+                checked={isSelectedForPublishing}
+                onCheckedChange={onSelectedForPublishingChange}
+              />
+              {selectionAllowed
+                ? 'Selected for publishing'
+                : 'Keep new version'}
+            </Flex>
+          </Text>
+        )}
       </Flex>
       <Flex align="center" gap="5">
         <Button

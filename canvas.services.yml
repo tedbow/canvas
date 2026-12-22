@@ -103,6 +103,7 @@ services:
   Drupal\canvas\Workspace\WorkspaceNormalizer: { }
   Drupal\canvas\Workspace\WorkspaceMachineName: { }
   Drupal\canvas\Workspace\CanvasWorkspacePublisher: { }
+  Drupal\canvas\Workspace\ModerationReadiness: { }
   Drupal\canvas\AutoSave\Workspace\LegacyAutoSaveMigrator: {}
   Drupal\canvas\Hook\WorkspaceAutoSaveRevisionHooks: {}
   # Non-serializing in-memory cache for AutoSaveManager's reconstructed entities.

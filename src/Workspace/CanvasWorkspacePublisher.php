@@ -25,7 +25,8 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 /**
  * Publishes a workspace through core workspace publish, atomically.
  *
- * Either the whole workspace, or a selection of its pending changes.
+ * Either the whole workspace, a selection of its pending changes, or the
+ * pending changes that are ready.
  *
  * Core's transaction only covers promoting revisions. This wraps the whole
  * publish, including the pre-publish subscribers that apply staged config,
@@ -65,6 +66,7 @@ final class CanvasWorkspacePublisher {
     // NULL while a 1.x site has not yet run canvas_update_11201().
     #[Autowire(service: 'workspaces.repository')]
     private readonly ?WorkspaceRepositoryInterface $workspaceRepository,
+    private readonly ModerationReadiness $moderationReadiness,
   ) {}
 
   /**
@@ -198,6 +200,53 @@ final class CanvasWorkspacePublisher {
       $this->workspaceTracker?->deleteTrackedEntities($temporary_id);
       throw $e;
     }
+  }
+
+  /**
+   * Publishes the pending changes of a workspace that are ready.
+   *
+   * A pending change is not ready when its moderation state does not create
+   * a default revision, such as "Draft": the content_moderation module then
+   * refuses the publish of the whole workspace. The changes that are ready
+   * publish as a selection, and the others stay pending in the workspace.
+   *
+   * Publishes the workspace as a whole when every change is ready. Does the
+   * same when a selection of the workspace may not be published, so the
+   * publish is then refused while a change is not ready.
+   *
+   * @param string $workspace_id
+   *   The workspace to publish.
+   *
+   * @return int
+   *   The number of pending changes published.
+   *
+   * @throws \Drupal\workspaces\WorkspaceAccessException
+   *   When the current user may not publish the workspace.
+   * @throws \Drupal\canvas\Exception\Workspace\WorkspacePublishValidationException
+   *   When a published item fails validation.
+   * @throws \Drupal\workspaces\WorkspacePublishException
+   *   When no pending change is ready, or core or a pre-publish subscriber
+   *   refuses the publish.
+   * @throws \Exception
+   *   Anything thrown by the entity saves and hooks publishing runs.
+   *
+   * @see \Drupal\canvas\Workspace\ModerationReadiness
+   * @see ::publish()
+   * @see ::publishSelected()
+   */
+  public function publishReady(string $workspace_id): int {
+    $workspace = $this->loadPublishableWorkspace($workspace_id);
+    $blocked = $this->moderationReadiness->getBlockedEntityIds($workspace_id);
+    if ($blocked === [] || !$this->publishSelectionAccess($workspace)->isAllowed()) {
+      return $this->publish($workspace_id);
+    }
+    // The list is of the active workspace, and a publisher need not be in it.
+    $list = $this->workspaceAutoSave->executeInWorkspaceUnchecked($workspace_id, fn (): array => $this->autoSaveManager->getAllAutoSaveList(with_entities: FALSE, with_conflicts: FALSE));
+    $ready_keys = \array_keys(\array_filter($list, static fn (array $entry): bool => !isset($blocked[$entry['entity_type']][(string) $entry['entity_id']])));
+    if ($ready_keys === []) {
+      throw new WorkspacePublishException(\sprintf('The "%s" workspace cannot be published because every pending change is in an unpublished moderation state.', (string) $workspace->label()));
+    }
+    return $this->publishSelected($workspace_id, $ready_keys);
   }
 
   /**

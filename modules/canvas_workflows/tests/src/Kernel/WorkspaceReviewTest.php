@@ -19,6 +19,7 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
 use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Extension\ModuleInstallerInterface;
 use Drupal\Core\Form\FormBuilderInterface;
 use Drupal\Core\Form\FormState;
 use Drupal\Core\Session\AccountProxyInterface;
@@ -27,6 +28,7 @@ use Drupal\Core\Url;
 use Drupal\entity_test\Entity\EntityTestMulRevPub;
 use Drupal\Tests\canvas\Kernel\CanvasKernelTestBase;
 use Drupal\Tests\canvas\Kernel\Traits\RequestTrait;
+use Drupal\Tests\content_moderation\Traits\ContentModerationTestTrait;
 use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\User;
 use Drupal\workflows\Entity\Workflow;
@@ -52,6 +54,7 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 #[RunTestsInSeparateProcesses]
 final class WorkspaceReviewTest extends CanvasKernelTestBase {
 
+  use ContentModerationTestTrait;
   use RequestTrait;
   use UserCreationTrait;
 
@@ -782,6 +785,81 @@ final class WorkspaceReviewTest extends CanvasKernelTestBase {
     self::assertNull($this->campaign()->get('canvas_scheduled_publish_by')->target_id);
     self::assertNull($this->campaign()->get('canvas_scheduled_publish_error')->value);
     self::assertSame(0, $scheduler->publishDue());
+  }
+
+  /**
+   * Cron publishes the changes that are ready and leaves a moderated draft.
+   *
+   * @see \Drupal\canvas\Workspace\CanvasWorkspacePublisher::publishReady()
+   */
+  public function testScheduledPublishOfReadyChanges(): void {
+    $this->container->get(ModuleInstallerInterface::class)->install(['content_moderation']);
+    $moderation = $this->createEditorialWorkflow();
+    $this->addEntityTypeAndBundleToWorkflow($moderation, 'entity_test_mulrevpub', 'entity_test_mulrevpub');
+    $entities = [];
+    foreach (['published', 'draft'] as $state) {
+      $entities[$state] = EntityTestMulRevPub::create(['name' => 'live', 'status' => TRUE, 'moderation_state' => 'published']);
+      $entities[$state]->save();
+    }
+    /** @var \Drupal\workspaces\WorkspaceManagerInterface $workspace_manager */
+    $workspace_manager = $this->container->get(WorkspaceManagerInterface::class);
+    $workspace_manager->executeInWorkspace('campaign', function () use ($entities): void {
+      $auto_save_manager = $this->container->get(AutoSaveManager::class);
+      self::assertInstanceOf(AutoSaveManager::class, $auto_save_manager);
+      foreach ($entities as $state => $entity) {
+        $draft = clone $entity;
+        $draft->set('name', "$state, staged");
+        $draft->set('moderation_state', $state);
+        $auto_save_manager->saveEntity($draft);
+      }
+    });
+    $live_name = function (string $state) use ($entities): mixed {
+      $live = $this->container->get(EntityTypeManagerInterface::class)->getStorage('entity_test_mulrevpub')->loadUnchanged((string) $entities[$state]->id());
+      self::assertInstanceOf(EntityTestMulRevPub::class, $live);
+      return $live->get('name')->value;
+    };
+    $scheduler = $this->container->get(WorkspaceScheduledPublish::class);
+    self::assertInstanceOf(WorkspaceScheduledPublish::class, $scheduler);
+    $schedule = function (): void {
+      $workspace = $this->campaign();
+      $workspace->set('canvas_workspace_status', WorkspaceReview::STATUS_APPROVED);
+      $workspace->set('canvas_scheduled_publish_at', $this->container->get(TimeInterface::class)->getRequestTime() - 10);
+      $workspace->set('canvas_scheduled_publish_by', $this->container->get(AccountProxyInterface::class)->id());
+      $workspace->save();
+    };
+
+    // The review workflow publishes the workspace as a whole, so the draft
+    // cancels the schedule.
+    $schedule();
+    self::assertSame(0, $scheduler->publishDue());
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
+    self::assertStringContainsString('unpublished moderation state', (string) $this->campaign()->get('canvas_scheduled_publish_error')->value);
+    self::assertSame('live', $live_name('published'));
+
+    // The review workflow allows a selection: the change that is ready
+    // publishes, the draft stays pending and the schedule is used up.
+    $workflow = Workflow::load(WorkspaceReviewWorkflowType::DEFAULT_WORKFLOW_ID);
+    self::assertInstanceOf(Workflow::class, $workflow);
+    $workflow->getTypePlugin()->setConfiguration(['allow_partial_publish' => TRUE] + $workflow->getTypePlugin()->getConfiguration());
+    $workflow->save();
+    $schedule();
+    self::assertSame(1, $scheduler->publishDue());
+    self::assertSame('published, staged', $live_name('published'));
+    self::assertSame('live', $live_name('draft'));
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_at')->value);
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_by')->target_id);
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_error')->value);
+    $workspace_auto_save = $this->container->get(WorkspaceAutoSave::class);
+    self::assertInstanceOf(WorkspaceAutoSave::class, $workspace_auto_save);
+    self::assertCount(1, $workspace_auto_save->getAllList('campaign'));
+    self::assertSame(0, $scheduler->publishDue());
+    self::assertNull($this->campaign()->get('canvas_scheduled_publish_error')->value);
+
+    // Only the draft is left: nothing is ready, so the schedule is cancelled.
+    $schedule();
+    self::assertSame(0, $scheduler->publishDue());
+    self::assertStringContainsString('every pending change is in an unpublished moderation state', (string) $this->campaign()->get('canvas_scheduled_publish_error')->value);
+    self::assertSame('live', $live_name('draft'));
   }
 
   /**
